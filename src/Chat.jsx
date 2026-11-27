@@ -6,9 +6,10 @@ import Avatar from './UserAvatar'
 import Icon from './Icons'
 import { RowsSkeleton } from './Skeleton'
 import { Sheet, ReportSheet } from './ChatParts'
-import { useIsOnline } from './presence'
-import { chatState, onChatEvent, listConversations, loadMessages, openChat, sendMessage, markRead, deleteMessage, watchConversation, getPerson, searchPeople, followedPeople, blockedIds, blockUser, unblockUser, reportMessage, getConversation, acceptRequest, declineRequest } from './chatApi'
-import { MAX_LEN, badgeText, canSend, clean, groupByDay, isIncomingRequest, mergeMany, mergeMessage, previewText, seenId, splitConversations, timeLabel, waitingForAccept } from './chatLogic'
+import { useIsOnline, useLastSeen } from './presence'
+import { lastSeenText } from './lastSeen'
+import { chatState, onChatEvent, listConversations, loadMessages, openChat, sendMessage, markRead, deleteMessage, watchConversation, getPerson, searchPeople, followedPeople, blockedIds, blockUser, unblockUser, reportMessage, getConversation, acceptRequest, declineRequest, reactMessage } from './chatApi'
+import { MAX_LEN, REACTIONS, badgeText, canSend, clean, dropReaction, groupByDay, isIncomingRequest, mergeMany, mergeMessage, mergeReaction, previewText, reactionsFor, replyPreview, seenId, splitConversations, timeLabel, waitingForAccept } from './chatLogic'
 import BlindChat from './BlindChat'
 
 const coarse = () => { try { return window.matchMedia('(pointer: coarse)').matches } catch { return false } }
@@ -109,15 +110,48 @@ function ReviewerCard({ rv, onOpen }) {
   )
 }
 
-function Bubble({ m, mine, rv, seen, open, onToggle, onDelete, onReport, onOpenReviewer }) {
-  if (m.deleted_at) return <div className={`ch-b ${mine ? 'mine' : 'theirs'} gone`}><span className="ch-bub">Message deleted</span></div>
+function Bubble({ m, mine, rv, seen, open, acts, chips, otherName, onToggle, onHold, onReact, onReply, onCopy, onDelete, onReport, onJump, onOpenReviewer }) {
+  const hold = useRef(null), held = useRef(false)
+  useEffect(() => () => clearTimeout(hold.current), [])
+  const startHold = () => { held.current = false; clearTimeout(hold.current); hold.current = setTimeout(() => { held.current = true; onHold() }, 420) }
+  const endHold = () => clearTimeout(hold.current)
+  if (m.deleted_at) return <div className={`ch-b ${mine ? 'mine' : 'theirs'} gone`} id={`msg-${m.id}`}><span className="ch-bub">Message deleted</span></div>
   const time = new Date(m.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   return (
-    <div className={`ch-b ${mine ? 'mine' : 'theirs'}`}>
-      <div className="ch-bub" onClick={e => { e.stopPropagation(); onToggle() }}>
+    <div className={`ch-b ${mine ? 'mine' : 'theirs'}`} id={`msg-${m.id}`}>
+      {acts && (
+        <div className="ch-acts" role="group" aria-label="Message actions">
+          <div className="ch-acts-bar">
+            {REACTIONS.map(e => <button key={e} type="button" className={chips.some(c => c.emoji === e && c.mine) ? 'on' : ''} onClick={() => onReact(e)} aria-label={`React with ${e}`}>{e}</button>)}
+          </div>
+          <div className="ch-acts-row">
+            <button type="button" onClick={onReply}><Icon name="reply" size={15} /> Reply</button>
+            <button type="button" onClick={onCopy}><Icon name="copy" size={15} /> Copy</button>
+            {mine
+              ? <button type="button" className="dng" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>
+              : <button type="button" className="dng" onClick={onReport}><Icon name="flag" size={15} /> Report</button>}
+          </div>
+        </div>
+      )}
+      <div className="ch-bub"
+        onPointerDown={e => { if (e.pointerType === 'mouse' && e.button !== 0) return; startHold() }}
+        onPointerUp={endHold} onPointerLeave={endHold} onPointerCancel={endHold}
+        onContextMenu={e => { e.preventDefault(); onHold() }}
+        onClick={e => { e.stopPropagation(); if (held.current) { held.current = false; return } onToggle() }}>
+        {m.reply_to && (
+          <button type="button" className="ch-quote" onClick={e => { e.stopPropagation(); onJump(m.reply_to) }}>
+            <b>{m.reply_sender === m.sender_id ? otherName : 'You'}</b>
+            <span>{m.reply_preview || 'Message'}</span>
+          </button>
+        )}
         {m.reviewer_id && <ReviewerCard rv={rv} onOpen={onOpenReviewer} />}
         {m.body && <p>{m.body}</p>}
       </div>
+      {chips.length > 0 && (
+        <div className="ch-chips">
+          {chips.map(c => <button key={c.emoji} type="button" className={c.mine ? 'on' : ''} onClick={() => onReact(c.emoji)} aria-label={`${c.emoji}${c.count > 1 ? `, ${c.count}` : ''}`}>{c.emoji}{c.count > 1 && <b>{c.count}</b>}</button>)}
+        </div>
+      )}
       {(open || seen) && <small className="ch-meta">{open ? time : ''}{open && seen ? ' · ' : ''}{seen ? 'Seen' : ''}</small>}
       {open && mine && <button type="button" className="ch-del" onClick={onDelete}><Icon name="trash" size={14} /> Delete</button>}
       {open && !mine && <button type="button" className="ch-del" onClick={onReport}><Icon name="flag" size={14} /> Report</button>}
@@ -128,11 +162,12 @@ function Bubble({ m, mine, rv, seen, open, onToggle, onDelete, onReport, onOpenR
 function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, onOpenReviewer, onSent }) {
   const [msgs, setMsgs] = useState(null), [more, setMore] = useState(false), [text, setText] = useState(''), [busy, setBusy] = useState(false), [pick, setPick] = useState(false), [sel, setSel] = useState(null)
   const [blocked, setBlocked] = useState(false), [menu, setMenu] = useState(false), [report, setReport] = useState(null)
+  const [reacts, setReacts] = useState([]), [acts, setActs] = useState(null), [replyTo, setReplyTo] = useState(null)   // v98
   const [meta, setMeta] = useState({ status: info?.status || 'accepted', requester: info?.requester || null })   // v97: message request state
   const refreshMeta = useCallback(() => { getConversation(conv).then(i => { if (i) setMeta({ status: i.status || 'accepted', requester: i.requester || null }) }).catch(() => {}) }, [conv])
   useEffect(() => { refreshMeta() }, [refreshMeta])
   const end = useRef(null), box = useRef(null), ta = useRef(null), readT = useRef(null)
-  const online = useIsOnline(other.user_id)
+  const online = useIsOnline(other.user_id), lastSeen = useLastSeen(other.user_id)
   const first = (other.display_name || 'them').split(' ')[0]
   useEffect(() => { let live = true; blockedIds(me).then(b => live && setBlocked(b.has(other.user_id))).catch(() => {}); return () => { live = false } }, [me, other.user_id])
 
@@ -140,16 +175,20 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
 
   useEffect(() => {
     let live = true
-    loadMessages(conv).then(({ rows, more: m }) => { if (!live) return; setMsgs(rows); setMore(m); markSoon() }).catch(e => { if (live) { toast(e.message); setMsgs([]) } })
+    loadMessages(conv).then(({ rows, reactions, more: m }) => { if (!live) return; setMsgs(rows); setReacts(reactions || []); setMore(m); markSoon() }).catch(e => { if (live) { toast(e.message); setMsgs([]) } })
     return () => { live = false; clearTimeout(readT.current) }
   }, [conv, toast, markSoon])
 
   // new message from the other person, and read receipts / deletes
   useEffect(() => onChatEvent(e => { if (e.type === 'message' && e.message.conversation_id === conv) { setMsgs(l => mergeMessage(l || [], e.message)); markSoon(); refreshMeta() } }), [conv, markSoon, refreshMeta])
-  useEffect(() => watchConversation(conv, row => setMsgs(l => (l ? mergeMessage(l, row) : l))), [conv])
+  // v98: the other student's reaction appears live; DELETE only carries message_id/user_id with "replica identity full"
+  useEffect(() => watchConversation(conv,
+    row => setMsgs(l => (l ? mergeMessage(l, row) : l)),
+    (type, row) => setReacts(l => (type === 'DELETE' ? dropReaction(l, row.message_id, row.user_id) : mergeReaction(l, row)))
+  ), [conv])
   // coming back to the app: catch up on anything a dropped connection missed
   useEffect(() => {
-    const f = () => { if (document.hidden) return; refreshMeta(); loadMessages(conv).then(({ rows }) => { setMsgs(l => mergeMany(l || [], rows)); markSoon() }).catch(() => {}) }
+    const f = () => { if (document.hidden) return; refreshMeta(); loadMessages(conv).then(({ rows, reactions }) => { setMsgs(l => mergeMany(l || [], rows)); setReacts(reactions || []); markSoon() }).catch(() => {}) }
     document.addEventListener('visibilitychange', f); return () => document.removeEventListener('visibilitychange', f)
   }, [conv, markSoon, refreshMeta])
 
@@ -160,7 +199,11 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
   const older = async () => {
     const first = msgs?.[0]; if (!first) return
     const h = box.current?.scrollHeight || 0
-    try { const r = await loadMessages(conv, first.created_at); setMsgs(l => mergeMany(l || [], r.rows)); setMore(r.more); requestAnimationFrame(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight - h }) } catch (e) { toast(e.message) }
+    try {
+      const r = await loadMessages(conv, first.created_at)
+      setMsgs(l => mergeMany(l || [], r.rows)); setReacts(l => (r.reactions || []).reduce(mergeReaction, l)); setMore(r.more)
+      requestAnimationFrame(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight - h })
+    } catch (e) { toast(e.message) }
   }
 
   const send = async reviewerId => {
@@ -168,15 +211,42 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
     if (busy || !canSend(body, reviewerId)) return
     setBusy(true)
     try {
-      const m = await sendMessage({ conv, me, to: other.user_id, body, reviewerId })
-      setMsgs(l => mergeMessage(l || [], m)); setText(''); setPick(false); onSent()
+      const m = await sendMessage({ conv, me, to: other.user_id, body, reviewerId, reply: replyTo })
+      setMsgs(l => mergeMessage(l || [], m)); setText(''); setPick(false); setReplyTo(null); onSent()
       ta.current?.focus({ preventScroll: true })
     } catch (e) { toast(e.message) } finally { setBusy(false) }
   }
 
   const del = async m => {
     if (!window.confirm('Delete this message?')) return
-    try { await deleteMessage(m.id); setMsgs(l => mergeMessage(l || [], { ...m, body: '', reviewer_id: null, deleted_at: new Date().toISOString() })); setSel(null); onSent() } catch (e) { toast(e.message) }
+    try { await deleteMessage(m.id); setMsgs(l => mergeMessage(l || [], { ...m, body: '', reviewer_id: null, deleted_at: new Date().toISOString() })); setSel(null); setActs(null); onSent() } catch (e) { toast(e.message) }
+  }
+
+  // v98: one reaction per student per message; tapping the same emoji again removes it
+  const react = async (m, emoji) => {
+    if (m.deleted_at) return
+    const mine = reactionsFor(reacts, m.id, me).find(c => c.mine)?.emoji
+    const next = mine === emoji ? null : emoji
+    const before = recs => recs
+    setReacts(l => (next ? mergeReaction(l, { message_id: m.id, user_id: me, emoji: next }) : dropReaction(l, m.id, me)))
+    try { await reactMessage({ messageId: m.id, me, emoji, current: mine }) }
+    catch (e) {
+      toast(e.message)
+      setReacts(l => (mine ? mergeReaction(l, { message_id: m.id, user_id: me, emoji: mine }) : dropReaction(l, m.id, me)))
+    }
+  }
+  const copyMsg = async m => {
+    setActs(null)
+    try { await navigator.clipboard.writeText(m.body || ''); toast('Copied.') } catch { toast('Could not copy this message.') }
+  }
+  const startReply = m => { setActs(null); setSel(null); setReplyTo(m); setTimeout(() => ta.current?.focus({ preventScroll: true }), 30) }
+  // jump to the quoted message (if it is in the loaded page), like tapping a reply in Messenger
+  const jump = id => {
+    setActs(null); setSel(null)
+    const el = document.getElementById('msg-' + id)
+    if (!el) return toast('That message is further up — load earlier messages to see it.')
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el.classList.add('ch-hit'); setTimeout(() => el.classList.remove('ch-hit'), 1400)
   }
 
   const groups = useMemo(() => groupByDay(msgs || []), [msgs])
@@ -220,11 +290,11 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
         <button type="button" className="ch-back" onClick={onBack} aria-label="Back to messages"><Icon name="back" size={20} /></button>
         <button type="button" className="ch-who" onClick={() => onOpenProfile(other.user_id)}>
           <Avatar person={other} size={42} />
-          <span><b>{other.display_name || 'Student'}</b><small>{online ? 'Active now' : (other.school || 'AraLab student')}</small></span>
+          <span><b>{other.display_name || 'Student'}</b><small>{online ? 'Active now' : (lastSeenText(lastSeen) || other.school || 'AraLab student')}</small></span>
         </button>
         <button type="button" className="ch-back" onClick={() => setMenu(true)} aria-label="Conversation options" aria-haspopup="dialog"><Icon name="more" size={20} /></button>
       </header>
-      <div className="ch-msgs" ref={box} onClick={() => setSel(null)}>
+      <div className="ch-msgs" ref={box} onClick={() => { setSel(null); setActs(null) }}>
         {more && <button type="button" className="ch-older" onClick={older}>Load earlier messages</button>}
         {msgs === null && <p className="ch-note">Loading…</p>}
         {msgs && !msgs.length && <p className="ch-note">No messages yet. Say hi to {first} 👋</p>}
@@ -233,7 +303,11 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
             <div className="ch-day"><span>{g.label}</span></div>
             {g.items.map(m => (
               <Bubble key={m.id} m={m} mine={m.sender_id === me} rv={(items || []).find(i => i.id === m.reviewer_id)} seen={seen === m.id}
-                open={sel === m.id} onToggle={() => setSel(s => (s === m.id ? null : m.id))} onDelete={() => del(m)} onReport={() => { setSel(null); setReport(m) }} onOpenReviewer={onOpenReviewer} />
+                open={sel === m.id} acts={acts === m.id} chips={reactionsFor(reacts, m.id, me)} otherName={first}
+                onToggle={() => { setActs(null); setSel(s => (s === m.id ? null : m.id)) }}
+                onHold={() => { setSel(m.id); setActs(m.id) }}
+                onReact={e => react(m, e)} onReply={() => startReply(m)} onCopy={() => copyMsg(m)}
+                onJump={jump} onDelete={() => del(m)} onReport={() => { setSel(null); setActs(null); setReport(m) }} onOpenReviewer={onOpenReviewer} />
             ))}
           </div>
         ))}
@@ -248,13 +322,21 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
           </footer>
         ) : waiting ? <footer className="ch-blocked"><span>Message request sent. You can send more once {first} accepts.</span></footer>
         : (
+        <div className="ch-compose-wrap">
+        {replyTo && (
+          <div className="ch-reply-bar">
+            <div><b>{replyTo.sender_id === me ? 'You' : first}</b><span>{replyPreview(replyTo.body)}</span></div>
+            <button type="button" className="ch-ic sm" onClick={() => setReplyTo(null)} aria-label="Cancel reply"><Icon name="x" size={16} /></button>
+          </div>
+        )}
         <footer className="ch-compose">
         <button type="button" className="ch-ic" onClick={() => setPick(true)} aria-label="Share a reviewer"><Icon name="clip" size={20} /></button>
-        <textarea ref={ta} rows={1} value={text} maxLength={MAX_LEN} placeholder="Message…" aria-label="Message"
+        <textarea ref={ta} rows={1} value={text} maxLength={MAX_LEN} placeholder={replyTo ? `Reply to ${replyTo.sender_id === me ? 'yourself' : first}…` : 'Message…'} aria-label="Message"
           onChange={e => setText(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !coarse()) { e.preventDefault(); send() } }} />
         <button type="button" className="ch-send" onClick={() => send()} disabled={busy || !canSend(text)} aria-label="Send"><Icon name="send" size={20} /></button>
         </footer>
+        </div>
         )}
       {pick && <ReviewerPicker items={items} me={me} onPick={id => send(id)} onClose={() => setPick(false)} />}
       {menu && (
@@ -318,13 +400,13 @@ export default function Chat({ me, active, items, toast, startWith, onOpenProfil
   const head = (
     <>
       <div className="ch-top">
-        <div><small>{mode === 'blind' ? 'Meet someone new' : mode === 'requests' ? 'People you do not follow back' : 'Direct messages'}</small><h2>{mode === 'blind' ? 'Blind chat' : mode === 'requests' ? 'Requests' : 'Messages'}</h2></div>
+        <div><small>{mode === 'blind' ? 'Meet someone new' : mode === 'requests' ? 'People you do not follow back' : 'Direct messages'}</small><h2>{mode === 'blind' ? 'Find a buddy' : mode === 'requests' ? 'Requests' : 'Messages'}</h2></div>
         {mode === 'chats' && <button type="button" className="ch-round" onClick={() => setPicking(true)} aria-label="New message"><Icon name="plus" size={20} /></button>}
       </div>
       <div className="ch-modes" role="tablist" aria-label="Chat sections">
         <button type="button" role="tab" aria-selected={mode === 'chats'} className={mode === 'chats' ? 'on' : ''} onClick={() => switchMode('chats')}>Chats</button>
         <button type="button" role="tab" aria-selected={mode === 'requests'} className={mode === 'requests' ? 'on' : ''} onClick={() => switchMode('requests')}>Requests{reqN > 0 && <i className="ch-badge" aria-label={`${reqN} requests`}>{badgeText(reqN)}</i>}</button>
-        <button type="button" role="tab" aria-selected={mode === 'blind'} className={mode === 'blind' ? 'on' : ''} onClick={() => switchMode('blind')}>Blind</button>
+        <button type="button" role="tab" aria-selected={mode === 'blind'} className={`buddy${mode === 'blind' ? ' on' : ''}`} onClick={() => switchMode('blind')}><Icon name="ghost" size={16} /> Find a buddy</button>
       </div>
     </>
   )
@@ -337,6 +419,11 @@ export default function Chat({ me, active, items, toast, startWith, onOpenProfil
         {head}
         {mode === 'chats' && (
           <>
+            <button type="button" className="ch-buddy" onClick={() => switchMode('blind')}>
+              <span className="ch-buddy-ic" aria-hidden="true"><Icon name="ghost" size={22} /></span>
+              <span className="ch-buddy-tx"><b>Find a study buddy</b><small>Get matched with a classmate you don’t know yet. Anonymous until you both reveal.</small></span>
+              <span className="ch-buddy-go" aria-hidden="true">Start <Icon name="chevron" size={15} /></span>
+            </button>
             <div className="ch-tabs" role="tablist" aria-label="Filter messages">
               <button type="button" role="tab" aria-selected={only === 'all'} className={only === 'all' ? 'on' : ''} onClick={() => setOnly('all')}>All</button>
               <button type="button" role="tab" aria-selected={only === 'unread'} className={only === 'unread' ? 'on' : ''} onClick={() => setOnly('unread')}>Unread{unreadN > 0 ? ` (${unreadN})` : ''}</button>
@@ -351,8 +438,11 @@ export default function Chat({ me, active, items, toast, startWith, onOpenProfil
             <div className="ch-none">
               <Icon name="message" size={30} />
               <b>{only === 'unread' || filter ? 'Nothing here' : 'No messages yet'}</b>
-              <small>{only === 'unread' || filter ? 'Try another filter.' : 'Message a classmate, share a reviewer, or try Blind chat.'}</small>
-              {!filter && only === 'all' && <button type="button" className="btn pri" onClick={() => setPicking(true)}>New message</button>}
+              <small>{only === 'unread' || filter ? 'Try another filter.' : 'Message a classmate, share a reviewer, or meet someone new.'}</small>
+              {!filter && only === 'all' && <>
+                <button type="button" className="btn pri" onClick={() => setPicking(true)}>New message</button>
+                <button type="button" className="btn" onClick={() => switchMode('blind')}><Icon name="ghost" size={16} /> Find a buddy</button>
+              </>}
             </div>
           )}
           {mode === 'chats' && shown.map(row)}

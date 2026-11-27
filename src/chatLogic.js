@@ -91,6 +91,44 @@ export function seenId(msgs, me) {
 
 export const badgeText = n => (n > 99 ? '99+' : String(n))
 
+// ---- v98: replies + reactions (hold a message, like Messenger) ----
+// The quick reaction row. One reaction per student per message: tapping the same one again removes it.
+export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '😡']
+export const isReaction = e => REACTIONS.includes(e)
+
+// the quoted line inside a reply: one line, short, never empty
+export function replyPreview(body) {
+  const t = String(body ?? '').replace(/\s+/g, ' ').trim()
+  if (!t) return 'Message'
+  return t.length > 140 ? t.slice(0, 140) + '…' : t
+}
+
+// reactions are rows {message_id, user_id, emoji}. merge a row from realtime (INSERT/UPDATE).
+export function mergeReaction(list, row) {
+  if (!row?.message_id || !row?.user_id) return list
+  const i = (list || []).findIndex(r => r.message_id === row.message_id && r.user_id === row.user_id)
+  if (i < 0) return [...(list || []), row]
+  return list.map((r, k) => (k === i ? { ...r, ...row } : r))
+}
+
+// remove one student's reaction (DELETE from realtime, or tapping the same emoji again)
+export function dropReaction(list, messageId, userId) {
+  return (list || []).filter(r => !(r.message_id === messageId && r.user_id === userId))
+}
+
+// what sits under a bubble: [{ emoji, count, mine }] in the order people reacted first
+export function reactionsFor(list, messageId, me) {
+  const out = []
+  for (const r of list || []) {
+    if (r.message_id !== messageId || !r.emoji) continue
+    let hit = out.find(x => x.emoji === r.emoji)
+    if (!hit) { hit = { emoji: r.emoji, count: 0, mine: false }; out.push(hit) }
+    hit.count++
+    if (r.user_id === me) hit.mine = true
+  }
+  return out
+}
+
 // must match the check constraint on chat_reports.reason in supabase-chat.sql
 export const REPORT_REASONS = [['spam', 'Spam or scam'], ['harassment', 'Harassment or bullying'], ['inappropriate', 'Inappropriate content'], ['other', 'Something else']]
 export const reasonLabel = k => (REPORT_REASONS.find(r => r[0] === k) || [k, k])[1]

@@ -54,18 +54,24 @@ const chatConvs = [
   // v97: Juan does not follow you back, so his message waits in Requests (Accept / Decline)
   { id: 'c3', user_a: ME, user_b: 'u3', created_at: ago(30), last_at: ago(28), last_text: 'Hi! Can we study together?', last_sender: 'u3', status: 'request', requester: 'u3' },
 ]
-const chatMsg = (id, conversation_id, sender_id, recipient_id, body, min, read, reviewer_id = null) => ({ id, conversation_id, sender_id, recipient_id, body, reviewer_id, created_at: ago(min), read_at: read ? ago(min - 1) : null, deleted_at: null })
+const chatMsg = (id, conversation_id, sender_id, recipient_id, body, min, read, reviewer_id = null, extra = {}) => ({ id, conversation_id, sender_id, recipient_id, body, reviewer_id, created_at: ago(min), read_at: read ? ago(min - 1) : null, deleted_at: null, ...extra })
 const chatMsgs = [
   chatMsg('m1', 'c1', 'u2', ME, 'Hey! Are you studying Principles of Teaching tonight?', 52, true),
   chatMsg('m2', 'c1', ME, 'u2', 'Yes! Just finished my reviewer.', 49, true),
-  chatMsg('m3', 'c1', 'u2', ME, 'Here is the one I used', 44, true, 'rv1'),
+  chatMsg('m3', 'c1', 'u2', ME, 'Here is the one I used', 44, true, 'rv1', { reply_to: 'm2', reply_preview: 'Yes! Just finished my reviewer.', reply_sender: ME }),
   chatMsg('m4', 'c2', 'u4', ME, 'Hi! Can I borrow your Research Methods cheat sheet?', 14, false),
   chatMsg('m5', 'c2', 'u4', ME, 'Please 🙏', 12, false),
   chatMsg('m6', 'c3', 'u3', ME, 'Hi! Can we study together?', 28, false),
 ]
+// v98: sample reactions on a message, so the chips are visible in test mode
+const chatReacts = [
+  { message_id: 'm3', user_id: ME, emoji: '❤️' },
+  { message_id: 'm3', user_id: 'u2', emoji: '😂' },
+  { message_id: 'm1', user_id: ME, emoji: '👍' },
+]
 
 const seedTables = () => ({
-  conversations: chatConvs.map(c => ({ ...c })), messages: chatMsgs.map(m => ({ ...m })),
+  conversations: chatConvs.map(c => ({ ...c })), messages: chatMsgs.map(m => ({ ...m })), message_reactions: chatReacts.map(r => ({ ...r })),
   profiles: people.map(p => ({ ...p })), reviewers: reviewers.map(r => ({ ...r })), notifications: notifications.map(n => ({ ...n })),
   posts_feed: posts.map(p => ({ ...p })), posts: posts.map(p => ({ ...p })), post_reactions: [{ post_id: 'p1', user_id: 'u3', emoji: 'like' }],
   post_comments_feed: [], post_comments: [], follows: [{ follower: ME, followee: 'u2' }, { follower: 'u2', followee: ME }], school_follows: [],
@@ -105,7 +111,8 @@ export function createTestClient() {
   }
 
   // v97 blind chat: pressing Find "matches" a sample stranger after a couple of seconds; the stranger answers and reveals back when you do
-  const blind = { s: null, queued: 0, msgs: [] }
+  // v98: no identifier form — anyone can be matched with anyone
+  const blind = { s: null, queued: 0, msgs: [], reacts: [] }
   const bview = () => (blind.s ? { ...blind.s } : null)
   const bsay = (body, after) => setTimeout(() => { if (blind.s && !blind.s.ended) blind.msgs.push({ id: uuid(), mine: false, body, created_at: new Date().toISOString() }) }, after)
 
@@ -183,14 +190,13 @@ export function createTestClient() {
         return { data: null, error: null }
       }
       if (name === 'blind_find') {
-        if (!T('blind_prefs').some(r => r.user_id === ME)) return { data: null, error: { message: 'Choose your identifier first' } }
         if (blind.s && !blind.s.ended) return { data: bview(), error: null }
         if (!blind.queued) { blind.queued = Date.now(); return { data: null, error: null } }
         if (Date.now() - blind.queued < 2500) return { data: null, error: null }
-        const pref = T('blind_prefs').find(r => r.user_id === ME), me_alias = makeAlias()
+        const me_alias = makeAlias()
         let peer_alias = makeAlias(); while (peer_alias === me_alias) peer_alias = makeAlias()
-        blind.queued = 0; blind.msgs = []
-        blind.s = { id: uuid(), me_alias, peer_alias, peer_identity: pref.looking === 'any' ? 'private' : pref.looking, i_revealed: false, peer_revealed: false, revealed: false, ended: false, created_at: new Date().toISOString() }
+        blind.queued = 0; blind.msgs = []; blind.reacts = []
+        blind.s = { id: uuid(), me_alias, peer_alias, i_revealed: false, peer_revealed: false, revealed: false, ended: false, created_at: new Date().toISOString() }
         bsay('Hi! First time here 😅 what are you studying?', 1200)
         return { data: bview(), error: null }
       }
@@ -200,10 +206,20 @@ export function createTestClient() {
       if (name === 'blind_messages_get') return { data: blind.msgs.filter(m => !args._after || m.created_at > args._after).map(m => ({ ...m })), error: null }
       if (name === 'blind_send') {
         if (!blind.s || blind.s.ended) return { data: null, error: { message: 'This chat has ended' } }
-        const m = { id: uuid(), mine: true, body: String(args._body || '').trim(), created_at: new Date().toISOString() }
+        const rep = args._reply ? blind.msgs.find(x => x.id === args._reply && x.mine) : null
+        const m = { id: uuid(), mine: true, body: String(args._body || '').trim(), created_at: new Date().toISOString(), reply_to: rep?.id || null, reply_mine: rep ? true : null, reply_preview: rep ? rep.body.slice(0, 140) : null }
         blind.msgs.push(m); bsay(['Same here! Exams are close 😭', 'Do you have a reviewer for that?', 'Haha true.', 'Nice to meet you!'][Math.floor(Math.random() * 4)], 2200)
         return { data: { ...m }, error: null }
       }
+      if (name === 'blind_react') {
+        if (!blind.s) return { data: null, error: { message: 'This chat has ended' } }
+        const i = blind.reacts.findIndex(r => r.message_id === args._message && r.mine)
+        const same = i >= 0 && blind.reacts[i].emoji === args._emoji
+        if (i >= 0) blind.reacts.splice(i, 1)
+        if (!same) blind.reacts.push({ message_id: args._message, mine: true, emoji: args._emoji })
+        return { data: null, error: null }
+      }
+      if (name === 'blind_reactions_get') return { data: blind.reacts.map(r => ({ ...r })), error: null }
       if (name === 'blind_end' || name === 'blind_block') { if (blind.s) blind.s.ended = true; return { data: null, error: null } }
       if (name === 'blind_reveal') {
         if (blind.s) { blind.s.i_revealed = true; setTimeout(() => { if (blind.s && !blind.s.ended) { blind.s.peer_revealed = true; blind.s.revealed = true } }, 2500) }
