@@ -41,7 +41,8 @@ Students keep notes in many formats and rarely turn them into something they can
 
 **Community**
 - Feed with posts, anonymous aliases, @mentions, reactions and comments.
-- Per-university **Astra** guides and moderators, ranking, follow system and notifications.
+- Per-university **Astra** moderators, ranking, follow system and notifications.
+- **Chat**: direct messages between students, with reviewers shareable as cards (run `supabase-chat.sql` once).
 - Admin tools for moderation, generation monitoring and removals.
 
 ## Tech stack

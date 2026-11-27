@@ -15,6 +15,7 @@ import { uniqueOptions } from './fuzzy'
 import { SCOPES, WHO, WHEN, SORTS, filterItems, sortItems, activeCount } from './libraryFilter'
 import { suggestReviewers } from './suggest'
 import { shareReviewer, canShareReviewer } from './shareLink'
+import { SendToChat } from './Chat'
 
 import FilePicker from './FilePicker'
 import { runJob } from './uploads'
@@ -40,7 +41,7 @@ export default function Library({ jump, openId, loading, items, admin, astraScho
   // v75: "Update reviewer" — available to the author or an admin once the reviewer is 5 days old.
   const [updateFor, setUpdateFor] = useState(null), [recStamp, setRecStamp] = useState(0)
   // v72: one primary "Read" action per card; everything secondary lives in a calm bottom sheet.
-  const [menuFor, setMenuFor] = useState(null), [startFocus, setStartFocus] = useState(false)
+  const [menuFor, setMenuFor] = useState(null), [sendFor, setSendFor] = useState(null), [startFocus, setStartFocus] = useState(false)
   const openNormal = i => { setStartFocus(false); setOpen(i) }
   const openRead = i => { setStartFocus(true); setOpen(i) }
   // v65: a shared link (/r/<id>) opens that reviewer straight away; a private, removed or deleted one says so instead of showing nothing
@@ -199,7 +200,7 @@ export default function Library({ jump, openId, loading, items, admin, astraScho
       <div className="cards" onPointerOver={e => prefetchReviewer(e.target.closest?.('[data-rid]')?.dataset.rid)} onFocus={e => prefetchReviewer(e.target.closest?.('[data-rid]')?.dataset.rid)} onTouchStart={e => prefetchReviewer(e.target.closest?.('[data-rid]')?.dataset.rid)}>
         {rows.map((i, idx) => (
           <div className="clay card" key={i.id} data-rid={i.id} style={{ '--i': Math.min(idx, 12) }}>
-            <button type="button" className="rcover live" tabIndex={-1} aria-hidden="true" onClick={() => openNormal(i)}><LivePreview item={i} /></button>
+            <div className="rcover live" aria-hidden="true" onClick={() => openNormal(i)}><LivePreview item={i} /></div>
             <span className="tag" style={{ background: color(i.subject) }}>{i.subject}</span>{i.removed_at ? <small className="priv rm">Removed</small> : i.is_public === false && <small className="priv">Private</small>}
             <button className="title" onClick={() => openNormal(i)}>{i.title}</button>
             {i.preview?.n && <small className="rc-n">{[i.preview.min ? `${i.preview.min} min read` : '', i.preview.t?.length ? `${i.preview.t.length}+ topics` : '', i.preview.n.cards ? `${i.preview.n.cards} cards` : '', i.preview.n.quiz ? `${i.preview.n.quiz} questions` : ''].filter(Boolean).join(' · ')}</small>}
@@ -215,11 +216,13 @@ export default function Library({ jump, openId, loading, items, admin, astraScho
             </div>
           </div>))}
       </div>
+      {sendFor && <SendToChat me={me} item={sendFor} toast={toast} onClose={() => setSendFor(null)} />}
       {menuFor && <Sheet title={menuFor.title} onClose={() => setMenuFor(null)}>
         <div className="sheet-list">
           <button type="button" className="sheet-item" onClick={() => { const i = menuFor; setMenuFor(null); openRead(i) }}><Icon name="book" size={18} /><span>Open reviewer</span></button>
           {!menuFor.removed_at && <button type="button" className="sheet-item" onClick={() => toggleColl(menuFor)}><Icon name={coll.has(menuFor.id) ? 'check' : 'plus'} size={18} /><span>{coll.has(menuFor.id) ? 'Remove from my collection' : 'Add to my collection'}</span></button>}
           {canShareReviewer(menuFor) && <button type="button" className="sheet-item" onClick={() => { setMenuFor(null); shareReviewer(menuFor, toast) }}><Icon name="share" size={18} /><span>Share reviewer</span></button>}
+          {canShareReviewer(menuFor) && <button type="button" className="sheet-item" onClick={() => { setSendFor(menuFor); setMenuFor(null) }}><Icon name="message" size={18} /><span>Send in chat</span></button>}
           {refreshWait(menuFor, me, admin, Date.now(), sameSchool(menuFor)) > 0 && <button type="button" className="sheet-item" disabled aria-disabled="true" style={{ opacity: .6 }}><Icon name="refresh" size={18} /><span>Update reviewer with AI · available in {refreshWait(menuFor, me, admin, Date.now(), sameSchool(menuFor))} day{refreshWait(menuFor, me, admin, Date.now(), sameSchool(menuFor)) === 1 ? '' : 's'}</span></button>}
           {canRefresh(menuFor, me, admin, Date.now(), sameSchool(menuFor)) && <button type="button" className="sheet-item" onClick={() => { setMenuFor(null); setUpdateFor(menuFor) }}><Icon name="refresh" size={18} /><span>Update reviewer with AI</span></button>}
           <button type="button" className={myFlags[menuFor.id] ? 'sheet-item dng' : 'sheet-item'} onClick={() => { setMenuFor(null); setFlagFor(menuFor) }}><Icon name="flag" size={18} /><span>{myFlags[menuFor.id] ? 'You flagged this reviewer' : 'Flag as incomplete or wrong'}</span></button>
@@ -246,7 +249,7 @@ const readProg = key => { try { const p = JSON.parse(localStorage.getItem(key) |
 function Viewer({ item, startFocus = false, recStamp = 0, onUpdate, astra = false, inColl, onColl, starred, stars, onStar, me, admin, onClose, toast, reload, flagged, onFlag, person, onOpenProfile, credits, hiddenName, onToggleHide, onDelete }) {
   const [rec, setRec] = useState(() => peekReviewer(item.id)), t0 = useRef(Date.now())
   const dark = useAppDark(), darkRef = useRef(dark), dark0 = useRef(dark).current, frameRef = useRef(null), [challenge, setChallenge] = useState(null)
-  const [focus, setFocus] = useState(true), [qs, setQs] = useState(false), [more, setMore] = useState(false), [hlCount, setHlCount] = useState(0)
+  const [focus, setFocus] = useState(true), [qs, setQs] = useState(false), [more, setMore] = useState(false), [sendFor, setSendFor] = useState(null), [hlCount, setHlCount] = useState(0)
   darkRef.current = dark
   const progKey = `rl-prog:${me}:${item.id}`, [prog, setProg] = useState(() => readProg(progKey))
   const prefKey = `rl-rp:${me}`, hlKey = `rl-hl:${me}:${item.id}`, posKey = `rl-pos:${me}:${item.id}`
@@ -348,10 +351,12 @@ function Viewer({ item, startFocus = false, recStamp = 0, onUpdate, astra = fals
           </div>
         </div>)}
       {rec === null ? <p className="mute pad">Loading…</p> : <iframe ref={frameRef} title={item.title} srcDoc={frameHtml} sandbox="allow-scripts allow-modals" />}
+      {sendFor && <SendToChat me={me} item={sendFor} toast={toast} onClose={() => setSendFor(null)} />}
       {more && <Sheet title="Reviewer options" onClose={() => setMore(false)}>
         <div className="sheet-list">
           {!item.removed_at && <button type="button" className="sheet-item" onClick={() => { onColl(); setMore(false) }}><Icon name={inColl ? 'check' : 'plus'} size={18} /><span>{inColl ? 'Remove from my collection' : 'Add to my collection'}</span></button>}
           {shareable && <button type="button" className="sheet-item" onClick={() => { setMore(false); shareReviewer(item, toast) }}><Icon name="share" size={18} /><span>Share reviewer</span></button>}
+          {shareable && <button type="button" className="sheet-item" onClick={() => { setMore(false); setSendFor(item) }}><Icon name="message" size={18} /><span>Send in chat</span></button>}
           {refreshWait(item, me, admin, Date.now(), astra) > 0 && <button type="button" className="sheet-item" disabled aria-disabled="true" style={{ opacity: .6 }}><Icon name="refresh" size={18} /><span>Update reviewer with AI · available in {refreshWait(item, me, admin, Date.now(), astra)} day{refreshWait(item, me, admin, Date.now(), astra) === 1 ? '' : 's'}</span></button>}
           {canRefresh(item, me, admin, Date.now(), astra) && <button type="button" className="sheet-item" onClick={() => { setMore(false); onUpdate?.(item) }}><Icon name="refresh" size={18} /><span>Update reviewer with AI</span></button>}
           {quiz && <button type="button" className="sheet-item" onClick={() => { setMore(false); setChallenge('intro') }}><Icon name="zap" size={18} /><span>Challenge a classmate</span></button>}

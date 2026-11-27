@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { inAppName, isAndroid, chromeIntentUrl } from './inapp'
 import { sb } from './supabase'
 import Icon, { Logo } from './Icons'
 import { peekShared } from './shareLink'
@@ -39,27 +38,17 @@ function friendlyAuthError(message = '') {
   return m || 'Sign-in failed. Please try again.'
 }
 
-const POINTS = [
-  { icon: 'library', title: 'Peer-reviewed reviewers', text: 'Find the notes that actually help, rated by students who took the course.' },
-  { icon: 'chart', title: 'Progress you can see', text: 'Weekly goals, streaks and study stats that keep you moving.' },
-  { icon: 'cap', title: 'Your university guide', text: 'Astra turns your school’s rules and dates into a clear plan.' },
-]
-
-
-// v79: scalloped "cloud" edge between the blue hero and the white form (the same idea as the reference, drawn for AraLab).
-// vertical = desktop (edge on the right of the hero), horizontal = phones (edge at the bottom of the hero).
-const rnd = i => { const x = Math.sin(i * 12.9898 + 4.1414) * 43758.5453; return x - Math.floor(x) }
-function cloudPath(vertical, n, depth, base, seed) {
-  const L = 600, step = L / n
-  const pt = (a, b) => (vertical ? `${b.toFixed(1)} ${a.toFixed(1)}` : `${a.toFixed(1)} ${b.toFixed(1)}`)
-  let d = `M${pt(0, 60)} L${pt(0, base)}`
-  for (let i = 0; i < n; i++) d += ` Q${pt(i * step + step / 2, base - depth * (0.55 + 0.45 * rnd(seed + i)))} ${pt((i + 1) * step, base)}`
-  return `${d} L${pt(L, 60)} Z`
-}
-const LAYERS = [{ n: 6, depth: 24, base: 30, op: 0.26, seed: 1 }, { n: 8, depth: 20, base: 40, op: 0.48, seed: 7 }, { n: 10, depth: 15, base: 50, op: 1, seed: 13 }]
-const Cloud = ({ vertical }) => (
-  <svg className={`lg-cloud ${vertical ? 'v' : 'h'}`} viewBox={vertical ? '0 0 60 600' : '0 0 600 60'} preserveAspectRatio="none" aria-hidden="true">
-    {LAYERS.map(l => <path key={l.seed} d={cloudPath(vertical, l.n, l.depth, l.base, l.seed)} style={{ fill: 'var(--lg-card)', opacity: l.op }} />)}
+// v87: wave shapes of the new sign-in screen (blue top and bottom, light-blue wave behind a white sheet).
+const WaveTop = () => (
+  <svg className="lw-wave top" viewBox="0 0 400 130" preserveAspectRatio="none" aria-hidden="true">
+    <path className="w1" d="M0 46C70 6 150 12 215 52S345 98 400 62V130H0Z" />
+    <path className="w2" d="M0 86C80 44 150 64 215 96S345 126 400 100V130H0Z" />
+  </svg>
+)
+const WaveBottom = () => (
+  <svg className="lw-wave bot" viewBox="0 0 400 90" preserveAspectRatio="none" aria-hidden="true">
+    <path className="w1" d="M0 44C80 8 150 20 220 52S340 76 400 30V90H0Z" />
+    <path className="w2" d="M0 66C90 30 170 50 240 70S350 82 400 56V90H0Z" />
   </svg>
 )
 function passwordStrength(pw) {
@@ -173,24 +162,19 @@ export default function Login({ ready }) {
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim()), pwOk = password.length >= (mode === 'signup' ? 8 : 1), strength = passwordStrength(password), signup = mode === 'signup'
 
   return (
-    <div className="lg">
-      <div className="lg-card">
-        <section className="lg-hero" aria-labelledby="lg-hero-title">
-          <i className="lg-bub b1" /><i className="lg-bub b2" /><i className="lg-bub b3" /><i className="lg-bub b4" />
-          <div className="lg-hero-in">
-            <p className="lg-welcome" id="lg-hero-title">Welcome to</p>
-            <div className="lg-logo"><Logo size={58} /></div>
-            <h1 className="lg-name">AraLab</h1>
-            <p className="lg-tag">Turn your notes into reviewers.<br />Study together, rank up, graduate smarter.</p>
-            <ul className="lg-points">
-              {POINTS.map(p => <li key={p.title}><span className="lp-ic"><Icon name={p.icon} size={17} /></span><span><b>{p.title}</b><small>{p.text}</small></span></li>)}
-            </ul>
+    <div className="lw">
+      <div className="lw-card">
+        <header className="lw-top">
+          <i className="lw-dot d1" /><i className="lw-dot d2" />
+          <div className="lw-brand">
+            <span className="lw-logo"><Logo size={40} /></span>
+            <h1>AraLab</h1>
+            <p>Turn your notes into reviewers. Study together, rank up, graduate smarter.</p>
           </div>
-          <p className="lg-foot"><Icon name="check" size={14} /> Free for students</p>
-          <Cloud vertical /><Cloud />
-        </section>
+          <WaveTop />
+        </header>
 
-        <section className="lg-panel" aria-labelledby="login-title">
+        <section className="lw-body" aria-labelledby="login-title">
           {sent ? (
             <div className="lg-sent" role="status">
               <span className="lg-sent-ic"><Icon name="mail" size={30} /></span>
@@ -200,10 +184,9 @@ export default function Login({ ready }) {
               {err && <div className="login-err" role="alert">{err}</div>}
               {notice && <div className="login-notice" role="status">{notice}</div>}
               <small className="lg-fine">Not there? Look in Spam or Junk, and make sure the address is right.</small>
-              <div className="lg-links"><button type="button" className="lg-link" onClick={() => { setSent(false); setNotice(''); setErr('') }}>Use a different email</button><button type="button" className="lg-link" onClick={() => { setSent(false); changeMode('signin'); setNotice('') }}>Back to sign in</button></div>
             </div>
           ) : (<>
-            <h2 id="login-title">{sharedId ? 'Sign in to open it' : signup ? 'Create your account' : 'Welcome back'}</h2>
+            <h2 id="login-title">{sharedId ? 'Sign in to open it' : signup ? 'Register' : 'Login'}</h2>
             <p className="lg-sub">{sharedId ? 'Your reviewer opens right after you sign in.' : signup ? 'Join AraLab in under a minute.' : 'Sign in to pick up where you left off.'}</p>
             {sharedId && (
               <div className="share-pre" role="note" aria-label="Shared reviewer">
@@ -216,19 +199,14 @@ export default function Login({ ready }) {
                 </span>
               </div>)}
 
-            {inAppName() && (
-              <div className="inapp-banner" role="note">
-                <span aria-hidden="true">⚠️</span>
-                <div><b>You are inside the {inAppName()} browser</b>Google sign-in does not work here. Open AraLab in {isAndroid() ? 'Chrome' : 'Safari'}, or sign in with your email and password.
-                  <br /><button type="button" onClick={() => { if (isAndroid()) { location.href = chromeIntentUrl() } else { try { navigator.clipboard.writeText(location.href) } catch { /* ignore */ } alert('Link copied. Open Safari and paste it, or tap the ••• menu and choose "Open in Browser".') } }}>{isAndroid() ? 'Open in Chrome' : 'Copy link'}</button></div>
-              </div>)}
+            {/* v87: Google / Facebook come first: they are the main way in. Email + password is the second option, below. */}
             <div className="lg-oauth">
               <button type="button" className="lg-soc" onClick={() => goOAuth('google')} disabled={!ready || !!busy} aria-busy={busy === 'google'}>{busy === 'google' ? <Spinner /> : <GoogleIcon />}<span>Continue with Google</span></button>
               <button type="button" className="lg-soc" onClick={() => goOAuth('facebook')} disabled={!ready || !!busy} aria-busy={busy === 'facebook'}>{busy === 'facebook' ? <Spinner /> : <FacebookIcon />}<span>Continue with Facebook</span></button>
             </div>
             <div className="lg-or"><span>or use your email</span></div>
 
-            <form className="lg-form" onSubmit={submitEmail} noValidate>
+            <form id="lw-form" className="lg-form" onSubmit={submitEmail} noValidate>
               <Field id="lg-email" label="Email" type="email" autoComplete="email" inputMode="email" placeholder="you@school.edu.ph" value={email} onChange={e => setEmail(e.target.value)} ok={emailOk} disabled={!!busy} required />
               <Field id="lg-pw" label="Password" type={showPw ? 'text' : 'password'} autoComplete={signup ? 'new-password' : 'current-password'} placeholder={signup ? 'At least 8 characters' : 'Your password'} value={password} onChange={e => setPassword(e.target.value)} ok={signup && pwOk} disabled={!!busy} required>
                 <button type="button" className="lg-eye" onClick={() => setShowPw(v => !v)} aria-label={showPw ? 'Hide password' : 'Show password'} aria-pressed={showPw}>{showPw ? 'Hide' : 'Show'}</button>
@@ -240,12 +218,23 @@ export default function Login({ ready }) {
               </>}
               {err && <div className="login-err" role="alert" aria-live="assertive">{err}</div>}
               {notice && <div className="login-notice" role="status">{notice}</div>}
-              <button className="lg-btn pri" type="submit" disabled={!ready || !!busy} aria-busy={busy === 'email'}>{busy === 'email' ? <Spinner /> : null}<span>{busy === 'email' ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</span></button>
             </form>
-            <p className="lg-switch">{signup ? 'Already have an account?' : 'New to AraLab?'} <button type="button" className="lg-link" onClick={() => changeMode(signup ? 'signin' : 'signup')} disabled={!!busy}>{signup ? 'Sign in' : 'Create an account'}</button></p>
-            <p className="login-legal"><a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="/terms" target="_blank" rel="noopener noreferrer">Terms</a> · <a href="/delete-account" target="_blank" rel="noopener noreferrer">Delete account</a></p>
           </>)}
         </section>
+
+        <footer className="lw-bottom">
+          <WaveBottom />
+          <div className="lw-bot-in">
+            {sent ? (
+              <div className="lw-bot-row"><button type="button" className="lw-wlink" onClick={() => { setSent(false); setNotice(''); setErr('') }}>Use a different email</button><button type="button" className="lw-wlink" onClick={() => { setSent(false); changeMode('signin'); setNotice('') }}>Back to login</button></div>
+            ) : (
+              <div className="lw-bot-row">
+                <span className="lw-switch">{signup ? 'Already a member?' : 'New here?'} <button type="button" className="lw-wlink" onClick={() => changeMode(signup ? 'signin' : 'signup')} disabled={!!busy}>{signup ? 'Login' : 'Register'}</button></span>
+                <button className="lw-go" type="submit" form="lw-form" disabled={!ready || !!busy} aria-busy={busy === 'email'}>{busy === 'email' ? <Spinner /> : null}<span>{busy === 'email' ? 'Please wait…' : signup ? 'Register' : 'Login'}</span></button>
+              </div>)}
+            <p className="login-legal"><a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="/terms" target="_blank" rel="noopener noreferrer">Terms</a> · <a href="/delete-account" target="_blank" rel="noopener noreferrer">Delete account</a></p>
+          </div>
+        </footer>
       </div>
     </div>
   )

@@ -4,6 +4,7 @@
 
 import { SAMPLE_CONTENT, renderReviewer } from './render.js'
 import { computeScore, profilePoints } from './challengeLogic.js'
+import { makeAlias } from './blindLogic.js'
 
 const ME = 'test-user-1'
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString()
@@ -19,6 +20,7 @@ const people = [
   { user_id: ME, display_name: 'Test Student', avatar_url: '', onboarded: true, school: SCHOOL, program: 'BS Education', institute: '', bio: 'Testing AraLab on my phone.', weekly_goal: 5, banned: false, ban_reason: '', temp_ban_until: null, student_no: 'S26-000001', show_stats: true, show_contributions: true },
   { user_id: 'u2', display_name: 'Maria Santos', avatar_url: '', onboarded: true, school: SCHOOL, program: 'BS Education', bio: 'Study notes every night.', student_no: 'S26-000002', show_stats: true, show_contributions: true },
   { user_id: 'u3', display_name: 'Juan Dela Cruz', avatar_url: '', onboarded: true, school: 'University of the Philippines Diliman', program: 'BS Biology', bio: '', student_no: 'S26-000003', show_stats: true, show_contributions: true },
+  { user_id: 'u5', display_name: 'Paolo Mendoza', avatar_url: '', onboarded: true, school: SCHOOL, program: 'BS Engineering', bio: '', student_no: 'S26-000005', show_stats: true, show_contributions: true },
   { user_id: 'u4', display_name: 'Aira Reyes', avatar_url: '', onboarded: true, school: SCHOOL, program: 'BS Nursing', bio: '', student_no: 'S26-000004', show_stats: true, show_contributions: true },
 ]
 
@@ -45,14 +47,32 @@ const posts = [
   { id: 'p2', user_id: ME, body: 'Testing the new mobile layout of AraLab.', created_at: ago(300), is_anonymous: false, is_pinned: false, is_announcement: false, shared_from: null, anon_alias: null, is_mine: true },
 ]
 
+// v93 chat samples: Maria (read, with a shared reviewer) and Aira (2 unread). Sending a message gets a sample reply a moment later.
+const chatConvs = [
+  { id: 'c1', user_a: ME, user_b: 'u2', created_at: ago(300), last_at: ago(44), last_text: 'Here is the one I used', last_sender: 'u2', status: 'accepted', requester: 'u2' },
+  { id: 'c2', user_a: ME, user_b: 'u4', created_at: ago(200), last_at: ago(12), last_text: 'Please 🙏', last_sender: 'u4', status: 'accepted', requester: 'u4' },
+  // v97: Juan does not follow you back, so his message waits in Requests (Accept / Decline)
+  { id: 'c3', user_a: ME, user_b: 'u3', created_at: ago(30), last_at: ago(28), last_text: 'Hi! Can we study together?', last_sender: 'u3', status: 'request', requester: 'u3' },
+]
+const chatMsg = (id, conversation_id, sender_id, recipient_id, body, min, read, reviewer_id = null) => ({ id, conversation_id, sender_id, recipient_id, body, reviewer_id, created_at: ago(min), read_at: read ? ago(min - 1) : null, deleted_at: null })
+const chatMsgs = [
+  chatMsg('m1', 'c1', 'u2', ME, 'Hey! Are you studying Principles of Teaching tonight?', 52, true),
+  chatMsg('m2', 'c1', ME, 'u2', 'Yes! Just finished my reviewer.', 49, true),
+  chatMsg('m3', 'c1', 'u2', ME, 'Here is the one I used', 44, true, 'rv1'),
+  chatMsg('m4', 'c2', 'u4', ME, 'Hi! Can I borrow your Research Methods cheat sheet?', 14, false),
+  chatMsg('m5', 'c2', 'u4', ME, 'Please 🙏', 12, false),
+  chatMsg('m6', 'c3', 'u3', ME, 'Hi! Can we study together?', 28, false),
+]
+
 const seedTables = () => ({
+  conversations: chatConvs.map(c => ({ ...c })), messages: chatMsgs.map(m => ({ ...m })),
   profiles: people.map(p => ({ ...p })), reviewers: reviewers.map(r => ({ ...r })), notifications: notifications.map(n => ({ ...n })),
   posts_feed: posts.map(p => ({ ...p })), posts: posts.map(p => ({ ...p })), post_reactions: [{ post_id: 'p1', user_id: 'u3', emoji: 'like' }],
-  post_comments_feed: [], post_comments: [], follows: [{ follower: ME, followee: 'u2' }], school_follows: [],
+  post_comments_feed: [], post_comments: [], follows: [{ follower: ME, followee: 'u2' }, { follower: 'u2', followee: ME }], school_follows: [],
   reviewer_stats: reviewers.map((r, i) => ({ reviewer_id: r.id, visitors: 12 + i * 7, stars: 2 + i, visitor_faces: [] })),
   state_universities: [{ name: SCHOOL, active: true }, { name: 'University of the Philippines Diliman', active: true }],
   quiz_attempts: [{ user_id: 'u2', reviewer_id: 'rv1', correct: 9, total: 10, seconds: 60, score: 86, points: 17, at: ago(30) }, { user_id: 'u3', reviewer_id: 'rv1', correct: 7, total: 10, seconds: 90, score: 62, points: 12, at: ago(60 * 30) }, { user_id: 'u4', reviewer_id: 'rv1', correct: 10, total: 10, seconds: 45, score: 100, points: 20, at: ago(60 * 24 * 40) }],
-  astra_members: [], admins: [], astra_guides: [], reviewer_requests: [], reviewer_flags: [], reviewer_stars: [], reviewer_collection: [], study_log: [], personal_events: [],
+  blind_prefs: [], astra_members: [], admins: [], astra_guides: [], reviewer_requests: [], reviewer_flags: [], reviewer_stars: [], reviewer_collection: [], study_log: [], personal_events: [],
 })
 
 export function createTestClient() {
@@ -60,6 +80,34 @@ export function createTestClient() {
   const T = n => (tables[n] ||= [])
   const emit = (table, eventType, nw) => listeners.filter(l => l.table === table && (l.event === '*' || l.event === eventType)).forEach(l => l.cb({ eventType, new: nw, table }))
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+  // chat: keep the inbox row fresh (the SQL trigger does this live) and let the sample classmate read and answer
+  const chatHook = row => {
+    const c = T('conversations').find(x => x.id === row.conversation_id)
+    if (c) Object.assign(c, { last_at: row.created_at, last_sender: row.sender_id, last_text: String(row.body || '').trim() ? row.body.slice(0, 80) : 'Shared a reviewer' })
+    if (row.sender_id !== ME) return
+    if (c && c.status && c.status !== 'accepted') return      // v97: nobody answers a message request until it is accepted
+    const replies = ['Got it, thanks! 👍', 'Sure! Let me check it later tonight.', 'Nice, this helps a lot.', 'Haha okay, see you tomorrow!']
+    setTimeout(() => { const mine = T('messages').find(m => m.id === row.id); if (mine && !mine.read_at) { mine.read_at = new Date().toISOString(); emit('messages', 'UPDATE', { ...mine }) } }, 900)
+    setTimeout(() => {
+      const reply = { id: uuid(), conversation_id: row.conversation_id, sender_id: row.recipient_id, recipient_id: ME, body: replies[Math.floor(Math.random() * replies.length)], reviewer_id: null, created_at: new Date().toISOString(), read_at: null, deleted_at: null }
+      T('messages').push(reply); chatHook(reply); emit('messages', 'INSERT', { ...reply })
+    }, 2200)
+  }
+
+  // v97 message requests (same rules as chat_open / chat_before_send in supabase-chat.sql)
+  const mutual = (a, b) => T('follows').some(f => f.follower === a && f.followee === b) && T('follows').some(f => f.follower === b && f.followee === a)
+  const guardMsg = row => {
+    const c = T('conversations').find(x => x.id === row.conversation_id)
+    if (!c || (c.status || 'accepted') === 'accepted') return ''
+    if (mutual(row.sender_id, row.recipient_id) || c.requester !== row.sender_id) { c.status = 'accepted'; return '' }
+    if (c.status === 'declined' || T('messages').some(m => m.conversation_id === c.id && m.sender_id === row.sender_id)) return 'Your message request is waiting. You can send more once they accept.'
+    return ''
+  }
+
+  // v97 blind chat: pressing Find "matches" a sample stranger after a couple of seconds; the stranger answers and reveals back when you do
+  const blind = { s: null, queued: 0, msgs: [] }
+  const bview = () => (blind.s ? { ...blind.s } : null)
+  const bsay = (body, after) => setTimeout(() => { if (blind.s && !blind.s.ended) blind.msgs.push({ id: uuid(), mine: false, body, created_at: new Date().toISOString() }) }, after)
 
   class Q {
     constructor(t) { this.t = t; this.op = 'select'; this.f = []; this.o = null; this.l = null; this.r = null; this.mode = 'many'; this.head = false }
@@ -105,9 +153,10 @@ export function createTestClient() {
         const made = []
         for (const p of [].concat(this.p)) {
           const row = { id: uuid(), created_at: new Date().toISOString(), ...p }
+          if (this.t === 'messages') { const err = guardMsg(row); if (err) return { data: null, error: { message: err } } }
           const old = this.op === 'upsert' ? rows.find(r => this.key.every(k => r[k] === row[k])) : null
           if (old) { Object.assign(old, p); made.push({ ...old }); emit(this.t, 'UPDATE', { ...old }); continue }
-          rows.push(row); made.push({ ...row }); emit(this.t, 'INSERT', { ...row })
+          rows.push(row); made.push({ ...row }); if (this.t === 'messages') chatHook(row); emit(this.t, 'INSERT', { ...row })
         }
         return done(made)
       }
@@ -121,6 +170,63 @@ export function createTestClient() {
   const client = {
     from: t => new Q(t),
     rpc: async (name, args = {}) => {
+      if (name === 'chat_open') {
+        if (T('chat_blocks').some(b => (b.blocker === ME && b.blocked === args._other) || (b.blocker === args._other && b.blocked === ME))) return { data: null, error: { message: 'You cannot message this student.' } }
+        const [a, b] = ME < args._other ? [ME, args._other] : [args._other, ME]
+        let c = T('conversations').find(x => x.user_a === a && x.user_b === b)
+        if (!c) { const now = new Date().toISOString(); c = { id: uuid(), user_a: a, user_b: b, created_at: now, last_at: now, last_text: '', last_sender: null, status: mutual(ME, args._other) ? 'accepted' : 'request', requester: ME }; T('conversations').push(c) }
+        return { data: c.id, error: null }
+      }
+      if (name === 'chat_accept' || name === 'chat_decline') {
+        const c = T('conversations').find(x => x.id === args._conv && x.requester !== ME)
+        if (c) c.status = name === 'chat_accept' ? 'accepted' : 'declined'
+        return { data: null, error: null }
+      }
+      if (name === 'blind_find') {
+        if (!T('blind_prefs').some(r => r.user_id === ME)) return { data: null, error: { message: 'Choose your identifier first' } }
+        if (blind.s && !blind.s.ended) return { data: bview(), error: null }
+        if (!blind.queued) { blind.queued = Date.now(); return { data: null, error: null } }
+        if (Date.now() - blind.queued < 2500) return { data: null, error: null }
+        const pref = T('blind_prefs').find(r => r.user_id === ME), me_alias = makeAlias()
+        let peer_alias = makeAlias(); while (peer_alias === me_alias) peer_alias = makeAlias()
+        blind.queued = 0; blind.msgs = []
+        blind.s = { id: uuid(), me_alias, peer_alias, peer_identity: pref.looking === 'any' ? 'private' : pref.looking, i_revealed: false, peer_revealed: false, revealed: false, ended: false, created_at: new Date().toISOString() }
+        bsay('Hi! First time here 😅 what are you studying?', 1200)
+        return { data: bview(), error: null }
+      }
+      if (name === 'blind_cancel') { blind.queued = 0; return { data: null, error: null } }
+      if (name === 'blind_mine') return { data: blind.s && !blind.s.ended ? bview() : null, error: null }
+      if (name === 'blind_session') return { data: blind.s && blind.s.id === args._id ? bview() : null, error: null }
+      if (name === 'blind_messages_get') return { data: blind.msgs.filter(m => !args._after || m.created_at > args._after).map(m => ({ ...m })), error: null }
+      if (name === 'blind_send') {
+        if (!blind.s || blind.s.ended) return { data: null, error: { message: 'This chat has ended' } }
+        const m = { id: uuid(), mine: true, body: String(args._body || '').trim(), created_at: new Date().toISOString() }
+        blind.msgs.push(m); bsay(['Same here! Exams are close 😭', 'Do you have a reviewer for that?', 'Haha true.', 'Nice to meet you!'][Math.floor(Math.random() * 4)], 2200)
+        return { data: { ...m }, error: null }
+      }
+      if (name === 'blind_end' || name === 'blind_block') { if (blind.s) blind.s.ended = true; return { data: null, error: null } }
+      if (name === 'blind_reveal') {
+        if (blind.s) { blind.s.i_revealed = true; setTimeout(() => { if (blind.s && !blind.s.ended) { blind.s.peer_revealed = true; blind.s.revealed = true } }, 2500) }
+        return { data: bview(), error: null }
+      }
+      if (name === 'blind_peer') return { data: blind.s && blind.s.revealed ? 'u4' : null, error: null }
+      if (name === 'blind_report') { if (args._block && blind.s) blind.s.ended = true; return { data: null, error: null } }
+      if (name === 'chat_mark_read') {
+        T('messages').filter(m => m.conversation_id === args._conv && m.recipient_id === ME && !m.read_at).forEach(m => { m.read_at = new Date().toISOString(); emit('messages', 'UPDATE', { ...m }) })
+        return { data: null, error: null }
+      }
+      if (name === 'chat_report') {
+        const m = T('messages').find(x => x.id === args._message && x.recipient_id === ME)
+        if (!m) return { data: null, error: { message: 'You can only report messages sent to you' } }
+        const ctx = T('messages').filter(x => x.conversation_id === m.conversation_id && x.created_at <= m.created_at && !x.deleted_at).slice(-6).map(x => ({ sender: x.sender_id, body: x.body, reviewer: x.reviewer_id, at: x.created_at }))
+        if (!T('chat_reports').some(r => r.reporter === ME && r.message_id === m.id)) T('chat_reports').push({ id: uuid(), reporter: ME, reported: m.sender_id, conversation_id: m.conversation_id, message_id: m.id, reason: args._reason, context: ctx, status: 'open', admin_note: '', created_at: new Date().toISOString() })
+        return { data: null, error: null }
+      }
+      if (name === 'chat_delete_message') {
+        const m = T('messages').find(x => x.id === args._id && x.sender_id === ME)
+        if (m) { Object.assign(m, { body: '', reviewer_id: null, deleted_at: new Date().toISOString() }); emit('messages', 'UPDATE', { ...m }) }
+        return { data: null, error: null }
+      }
       if (name === 'submit_quiz_attempt') {   // same rules as the SQL function
         const mine = T('quiz_attempts').filter(r => r.user_id === ME && r.reviewer_id === args._reviewer)
         const best = mine.reduce((m, r) => Math.max(m, r.score), 0), got = mine.reduce((s, r) => s + r.points, 0)

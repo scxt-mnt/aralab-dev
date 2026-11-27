@@ -128,7 +128,7 @@ Also: `Bell.jsx` (notifications), `UploadBar.jsx` + `uploads.js` (background upl
 | `POST /api/transcribe` | signed-in | One 90-second WAV piece -> transcript text (`server/transcribe.js`, Gemini first, Groq fallback) | 60 |
 | `GET /api/models` | admin | Shows active Gemini model + `outOfQuota` | - |
 | `GET /api/universities` | cron (`CRON_SECRET`) or admin | Weekly sync of PH universities (Hipo Labs dataset), cron `0 3 * * 1` | 30 |
-| `GET/POST /api/send-milestones` | signed-in or cron | Send waiting milestone emails, cron `0 4 * * *` | 30 |
+| `GET/POST /api/send-milestones` | signed-in or cron | Send waiting milestone emails; on the cron run also the v96 "come back" reminders (`server/nudges.js`, `NUDGE_DAILY_LIMIT`). `?unsub=<uid>&t=<token>` is the signed one-click unsubscribe. Cron `0 4 * * *` | 60 |
 | `GET /api/share` (`/r/:id` rewrite) | **public** | HTML page with Open Graph tags for a public reviewer; `?s=87&l=hard` makes a score card | 10 |
 | `GET /api/og` | public | Draws the preview PNG (satori + resvg; fonts in `server/fonts`, included via `includeFiles`) | 15 |
 
@@ -150,7 +150,7 @@ Also: `Bell.jsx` (notifications), `UploadBar.jsx` + `uploads.js` (background upl
 | `groq.js` | Backup AI. Cannot read PDFs (text extracted with `unpdf`), vision model for photos (max 5), notes cut at ~28k chars, **big notes split into parts at paragraph breaks and merged into ONE reviewer** (v68) |
 | `transcribe.js` | v74: one 90 s audio piece -> `{text, model}`. Asks the AI for `{"transcript":"..."}`, keeps only the words (no summary/translation), accepts silence as an empty transcript, caps the piece at `MAX_AUDIO_B64` |
 | `aiFiles.js` | Builds AI file parts; includes the "video = pictures only, no sound" note |
-| `lessonTitles.js`, `linkFetch.js` (SSRF-hardened: http/https 80/443, no private/loopback/metadata IPs, checked on connect and every redirect, 15 s / 25 MB), `share.js`, `ogImage.js`, `milestones.js`, `mailer.js` (Gmail / Brevo / Resend), `universities.js` |
+| `lessonTitles.js`, `linkFetch.js` (SSRF-hardened: http/https 80/443, no private/loopback/metadata IPs, checked on connect and every redirect, 15 s / 25 MB), `share.js`, `ogImage.js`, `milestones.js`, `nudges.js` (v96 reminder e-mails), `mailer.js` (Gmail / Brevo / Resend), `universities.js` |
 
 ### Generate flow in one picture
 ```
@@ -173,7 +173,7 @@ Browser (Requests.jsx / Classroom.jsx)
 
 **All of it is in `supabase-setup.sql`. Re-run the whole file after any version that says "re-run SQL".** The `profiles_guard()` function is intentionally defined several times (later definitions replace earlier ones); student IDs have their own trigger `profiles_student_no_trg` so a later guard cannot disable them (there is a test for this).
 
-**Tables:** `admins`, `profiles`, `reviewers`, `reviewer_requests`, `reviewer_flags`, `reviewer_visits`, `reviewer_stars`, `reviewer_collection`, `reviewer_milestones`, `quiz_attempts`, `usage`, `gen_log`, `posts`, `post_comments`, `post_reactions`, `comment_reactions`, `anon_aliases` (locked down), `announcements`, `events` (old, unused), `personal_events`, `follows`, `school_follows`, `notifications`, `study_log`, `astra_members`, `astra_guides`, `astra_applications`, `ban_reports`, `post_removals`, `mod_actions`, `state_universities`.
+**Tables:** `admins`, `profiles`, `reviewers`, `reviewer_requests`, `reviewer_flags`, `reviewer_visits`, `reviewer_stars`, `reviewer_collection`, `reviewer_milestones`, `member_activity` (v96, private last-seen + reminder state), chat: `conversations` (status accepted/request/declined + requester, v97), `messages`, `chat_blocks`, `chat_reports`, blind chat (v97, no read policies, used only through functions): `blind_prefs` (own row), `blind_queue`, `blind_sessions`, `blind_messages`, `blind_blocks`, `quiz_attempts`, `usage`, `gen_log`, `posts`, `post_comments`, `post_reactions`, `comment_reactions`, `anon_aliases` (locked down), `announcements`, `events` (old, unused), `personal_events`, `follows`, `school_follows`, `notifications`, `study_log`, `astra_members`, `astra_guides`, `astra_applications`, `ban_reports`, `post_removals`, `mod_actions`, `state_universities`.
 
 **Views:** `posts_feed`, `post_comments_feed`, `reviewer_stats` (visitors, stars, `visitor_faces`).
 
@@ -235,8 +235,8 @@ Browser (Requests.jsx / Classroom.jsx)
 | `GENERATE_BUDGET_MS` | AI time budget, default 280000. Keep `maxDuration` 300 in `vercel.json` for `api/generate.js` and `api/fix-reviewer.js` |
 | `DAILY_USER_LIMIT`, `DAILY_GLOBAL_LIMIT`, `MAX_RUNNING_PER_USER` (default 3), `DAILY_APPROVER_LIMIT` (10) | optional brakes (off by default; generation is unlimited by design) |
 | `CRON_SECRET` | protects cron routes |
-| `APP_URL` | real domain for share/preview/email links |
-| `GMAIL_USER`+`GMAIL_APP_PASSWORD`, or `BREVO_API_KEY`+`MAIL_FROM`, or `RESEND_API_KEY`+`MAIL_FROM`, `MAIL_FROM_NAME` | milestone emails (app works without them) |
+| `APP_URL` | real domain for share/preview/email links (the reminder e-mails are not sent without it) |
+| `GMAIL_USER`+`GMAIL_APP_PASSWORD`, or `BREVO_API_KEY`+`MAIL_FROM`, or `RESEND_API_KEY`+`MAIL_FROM`, `MAIL_FROM_NAME` | milestone + reminder emails (app works without them) |
 | `SUPABASE_URL` | optional server-side override of `VITE_SUPABASE_URL` |
 
 > Note: `.env.example` currently contains a real-looking Supabase URL and publishable (anon) key. These are public by design, but never put service-role, Gemini, Groq or mail keys in `.env.example`.
@@ -304,3 +304,24 @@ When you finish a task, check whether it changed: a route (section 5), a table/R
 ## v84 additions
 - `src/LivePreview.jsx`: Library cards, Search reviewer rows show the REAL reviewer in a scaled, sandboxed iframe (lazy via IntersectionObserver, max 3 loads at once, one animation at a time). Desktop: auto-scrolls on hover; touch: when the card is mid-screen. Scroll is a CSS transform on the frame. Falls back to `MiniReviewer` until loaded and with reduced motion. Profile tiles are text-only; "My collection" is a Library filter so it uses the same cards.
 - In-app browsers (Facebook/Messenger/Instagram): `src/safeStorage.js` (in-memory stand-in when localStorage throws; imported first in `main.jsx`), `src/inapp.js` (detect, `html.inapp`, Android Chrome intent), banner on `Login.jsx`, `vite.config.js` `build.target` es2018/chrome64/safari12 + `cssTarget`, CSS fallbacks at the end of `styles.css` (`@supports not (aspect-ratio / inset)`), avatar is now a clipped wrapper `.av-round` with the `<img>` filling it (+ one retry without referrer), template `studyflow.html` got `inset` and `color-mix` fallbacks.
+- v84.1: the Library cover is a `div` (not a `button`: Messenger's WebView shifted a block inside a button); no in-app warning banner on Login (`inapp.js` still adds `html.inapp`).
+- v85: Feed composer has a header with a close **X** (+ Escape, discard confirm) and goes full-screen on phones; calmer collapsed pill, 44px tools/actions (CSS at the end of `styles.css`). The repo now carries `.claude/skills/` (ui-ux-pro-max, design, design-system, ui-styling, brand, banner-design, slides): read `ui-ux-pro-max/SKILL.md` before UI work.
+
+
+## v86 additions
+- PWA install: `public/manifest.webmanifest`, `public/icons/*`, `public/sw.js` (pass-through, caches nothing), registered in `main.jsx` on https. `src/installApp.js` keeps the `beforeinstallprompt` event; `src/InstallApp.jsx` = `InstallBanner` (phones, in `App.jsx`) + `InstallButton` (`Profile.jsx` Settings > Account). iOS gets manual steps.
+- `rr_limits` in `supabase-setup.sql` is now dropped and re-created (files <= 50). Before this, requests with 9+ files failed on insert.
+- `FilePicker.add` skips bad files instead of aborting the batch; `fileConvert.js` `convertFile` resizes images > 1.5 MB (`file.shrunk` marks them).
+- `Requests.jsx`: `paste` state -> `Pasted notes.txt` (text/plain) appended to the files at submit.
+
+## v87 additions
+- `Login.jsx` layout is now `.lw` (wave header `WaveTop`, white `.lw-body`, blue `.lw-bottom` with `WaveBottom`). The email form is `<form id="lw-form">` and its submit button lives in the footer (`form="lw-form"`). OAuth buttons come first in the body. The old `.lg-hero` / `.lg-cloud` / `.lg-bub` / `.lg-points` CSS is unused (safe to delete).
+
+## v88 additions
+- `Feed.jsx`: `FILTERS` / `passes()` (client-side filter pills), `.fd-head` title + search button (`openSearch` focuses `.gsearch input`). Phone bottom nav is a floating pill (`.side nav` in the last CSS block, `max-width:700px`) and the `SpeedDial` button is the round + beside it. Nav labels are hidden with `font-size:0` (still read by screen readers).
+
+
+## Chat (v93-v97) in short
+- `src/Chat.jsx` (Chats / Requests / Blind tabs), `src/BlindChat.jsx`, `src/ChatParts.jsx` (shared sheets), `src/chatApi.js`, `src/blindApi.js`, pure logic in `src/chatLogic.js` and `src/blindLogic.js`. All SQL is in `supabase-chat.sql` (re-runnable). Test mode (`src/testClient.js`) has sample requests and a sample blind match.
+- Message requests: `chat_open` creates the conversation as `accepted` only when `chat_is_mutual` (both follow each other), otherwise `request`; `chat_before_send` allows ONE message from the requester until `chat_accept`.
+- Blind chat anonymity rule: never return a user id from a blind function except `blind_peer` after BOTH revealed; never write blind blocks to `chat_blocks` (the blocker can read that table).

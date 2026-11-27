@@ -20,16 +20,15 @@ test('the screen you are on is left out', () => {
   assert.ok(!ids('classroom').includes('classroom'))
 })
 
-test('Ranking and My university count as University Astra', () => {
-  assert.ok(!ids('rank').includes('astra'))
-  assert.ok(!ids('campus').includes('astra'))
-  assert.ok(ids('feed').includes('astra'))
+test('only shortcuts the bottom nav does not already cover', () => {
+  assert.deepEqual(ids('feed'), ['create', 'classroom', 'tour'])
+  for (const gone of ['library', 'feed', 'campus']) assert.ok(!DIAL_ITEMS.some(i => i.id === gone), gone)
 })
 
 test('on the Create screen the first item is the step-by-step guide, opening step 3', () => {
   const list = dialItems('requests')
   assert.equal(list[0].id, 'howto')
-  assert.equal(list[0].guide, 2)
+  assert.equal(list[0].guide, 1)
   assert.ok(!list.some(i => i.id === 'create'))
 })
 

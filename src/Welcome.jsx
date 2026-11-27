@@ -1,5 +1,5 @@
 // First-run guide shown once, right after a new student finishes account setup.
-// Explains what AraLab is, what University Astra means, and exactly where to create a reviewer.
+// Explains what AraLab is and exactly where to create a reviewer.
 // It can be reopened any time from the "How it works" button in the sidebar.
 import { useEffect, useState } from 'react'
 import Icon from './Icons'
@@ -15,15 +15,6 @@ const STEPS = [
     ],
   },
   {
-    icon: 'cap', tone: '#8b6cf0', title: 'What is University Astra?',
-    lead: 'Astra has two parts, and both belong to your school.',
-    points: [
-      ['book', 'The Astra guide', 'A guide for your university: enrollment, programs, scholarships, campus life, tips and contacts. Open the University Astra tab to read it.'],
-      ['award', 'Astra members', 'Trusted students from your school. They check flags, watch how classmates use AI generation, remove problem reviewers, write the guide, and report bad behavior. The admin decides bans.'],
-      ['target', 'Become one', 'Not an Astra yet? Open the University Astra tab and press Apply as Astra. You need enough account age, points, published reviewers and accepted flags.'],
-    ],
-  },
-  {
     icon: 'sparkles', tone: '#e0903f', title: 'Where do I create a reviewer?',
     lead: 'Open Library, then tap the Create tab at the top of the page. No account setup or approval needed: you press one button and it is built.',
     flow: [
@@ -35,8 +26,8 @@ const STEPS = [
   },
 ]
 
-// start: which step to open on (0 = intro, 2 = how to create a reviewer). The Quick start speed dial uses it.
-export default function Welcome({ onClose, onCreate, onAstra, start = 0 }) {
+// start: which step to open on (0 = intro, 1 = how to create a reviewer). The Quick start speed dial uses it.
+export default function Welcome({ onClose, onCreate, start = 0 }) {
   const [i, setI] = useState(Math.min(Math.max(start | 0, 0), STEPS.length - 1))
   const s = STEPS[i], last = i === STEPS.length - 1
   useEffect(() => {
@@ -65,7 +56,6 @@ export default function Welcome({ onClose, onCreate, onAstra, start = 0 }) {
 
         <div className="row wl-foot">
           {i > 0 ? <button className="btn" onClick={() => setI(i - 1)}>Back</button> : <button className="btn" onClick={onClose}>Skip</button>}
-          {i === 1 && <button className="btn" onClick={onAstra}>Open Astra tab</button>}
           {last
             ? <><button className="btn" onClick={onClose}>Got it</button><button className="btn pri" onClick={onCreate}><Icon name="sparkles" size={15} /> Take me to Create reviewer</button></>
             : <button className="btn pri" onClick={() => setI(i + 1)}>Next</button>}

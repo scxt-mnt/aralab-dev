@@ -303,12 +303,12 @@ drop trigger if exists study_log_guard_trg on public.study_log;
 create trigger study_log_guard_trg before insert on public.study_log for each row execute function public.study_log_guard();
 
 -- request form limits enforced server-side too (the browser checks are only for convenience)
-do $$ begin
-  alter table public.reviewer_requests add constraint rr_limits check (
-    char_length(title) <= 120 and char_length(subject) <= 60 and char_length(topic) <= 120 and char_length(coverage) <= 800
-    and char_length(template) <= 60 and char_length(theme) <= 30
-    and jsonb_typeof(files) = 'array' and jsonb_array_length(files) <= 8) not valid;
-exception when duplicate_object then null; end $$;
+-- v86: the file cap was 8 here while the app allows 50 (v71), so a request with 9+ images failed. The constraint is dropped and re-created so re-running this file fixes existing databases too.
+alter table public.reviewer_requests drop constraint if exists rr_limits;
+alter table public.reviewer_requests add constraint rr_limits check (
+  char_length(title) <= 120 and char_length(subject) <= 60 and char_length(topic) <= 120 and char_length(coverage) <= 800
+  and char_length(template) <= 60 and char_length(theme) <= 30
+  and jsonb_typeof(files) = 'array' and jsonb_array_length(files) <= 50) not valid;
 
 -- ---- row level security ----
 alter table public.posts          enable row level security;
@@ -2773,3 +2773,25 @@ update public.reviewers set content = content where content is not null and prev
 
 -- v84: re-fill previews so they include the estimated reading time
 update public.reviewers set content = content where content is not null;
+
+
+-- ===== v96: "come back" reminder e-mails =====
+-- One private row per student (own row only, so other students can never see when someone was last on AraLab).
+-- last_seen_at: the app writes it when a student opens AraLab (at most every 6 hours). Existing students start "seen now", so nobody gets a
+-- reminder the day this is deployed. The e-mails are sent by the daily cron (api/send-milestones) with the service key.
+create table if not exists public.member_activity (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  last_seen_at timestamptz not null default now(),
+  email_nudges boolean not null default true,
+  last_nudge_at timestamptz, last_nudge_kind text,
+  nudges_unanswered integer not null default 0
+);
+alter table public.member_activity enable row level security;
+drop policy if exists "own activity read" on public.member_activity;
+drop policy if exists "own activity insert" on public.member_activity;
+drop policy if exists "own activity update" on public.member_activity;
+create policy "own activity read"   on public.member_activity for select to authenticated using (user_id = auth.uid());
+create policy "own activity insert" on public.member_activity for insert to authenticated with check (user_id = auth.uid());
+create policy "own activity update" on public.member_activity for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+create index if not exists member_activity_seen_idx on public.member_activity (last_seen_at);
+insert into public.member_activity (user_id) select user_id from public.profiles on conflict do nothing;

@@ -16,6 +16,7 @@ import { FLAG_REASONS, FlagPointsView } from './flagUi'
 import { CompareModal } from './FlagCompare'
 import CopyButton from './CopyButton'
 import { useUniversities, loadUniversities, normSchool } from './schools'
+import { reasonLabel } from './chatLogic'
 
 const CATS = { bad_words: 'Bad words / profanity', harassment: 'Harassment / bullying', unethical: 'Unethical behaviour (cheating, scams…)', other: 'Other' }
 const KINDS = { post: 'Post', comment: 'Comment', request: 'Reviewer request', other: 'Other' }
@@ -35,7 +36,7 @@ function useProfiles(ids) {
 export default function Moderation({ me, admin, school, toast, onChanged, onOpenProfile }) {
   const [tab, setTab] = useState(admin ? 'bans' : 'gen')
   const tabs = admin
-    ? [['bans', 'Ban reports'], ['gen', 'Generation activity'], ['log', 'Staff actions'], ['posts', 'Removed posts'], ['apps', 'Astra applications'], ['members', 'Astra members'], ['unis', 'Universities']]
+    ? [['bans', 'Ban reports'], ['chat', 'Chat reports'], ['gen', 'Generation activity'], ['log', 'Staff actions'], ['posts', 'Removed posts'], ['apps', 'Astra applications'], ['members', 'Astra members'], ['unis', 'Universities']]
     : [['gen', 'Generation'], ['flags', 'Flags'], ['mine', 'My actions']]
   return (
     <div className="astra">
@@ -52,6 +53,7 @@ export default function Moderation({ me, admin, school, toast, onChanged, onOpen
       {tab === 'log' && <StaffLog toast={toast} />}
       {tab === 'mine' && <><StaffLog toast={toast} /><h3 style={{ marginTop: 24 }}>Temporary bans I set</h3><Reports me={me} toast={toast} /><h3 style={{ marginTop: 24 }}>Posts I removed</h3><RemovedPosts toast={toast} /></>}
       {tab === 'bans' && <AdminBans toast={toast} />}
+      {tab === 'chat' && <ChatReports toast={toast} onOpenProfile={onOpenProfile} />}
       {tab === 'posts' && <RemovedPosts admin toast={toast} />}
       {tab === 'apps' && <AstraApplications toast={toast} onOpenProfile={onOpenProfile} />}
       {tab === 'members' && <Members toast={toast} />}
@@ -131,6 +133,40 @@ function Reports({ me, toast }) {
       <small className="mute">{r.temp_until ? `Temporary ban until ${day(r.temp_until)}` : CATS[r.category]} · {day(r.created_at)}</small>
       {r.temp_until && ['pending', 'confirmed'].includes(r.status) && new Date(r.temp_until) > new Date() && <div className="acts"><button className="btn pri" disabled={busy === r.id} onClick={() => bringBack(r)}>Bring back (lift ban)</button></div>}
       {r.admin_note && <p className="note">Admin note: {r.admin_note}</p>}
+    </div>) })}</div>
+}
+
+// v94: messages students reported in direct chats. Admins see ONLY the reported message and the few before it (saved when it was reported).
+const CHAT_ST = { open: ['Needs a decision', '#f2b872'], dismissed: ['Dismissed', '#9aa3c7'], banned: ['Banned', '#e8788a'] }
+function ChatReports({ toast, onOpenProfile }) {
+  const [rows, setRows] = useState(null), [tick, setTick] = useState(0), [notes, setNotes] = useState({}), [busy, setBusy] = useState(null)
+  useEffect(() => { sb.from('chat_reports').select('*').order('created_at', { ascending: false }).limit(100).then(({ data, error }) => { if (error) toast(/relation|schema cache/i.test(error.message) ? 'Chat is not set up yet. Run supabase-chat.sql in Supabase.' : error.message); setRows(data || []) }) }, [toast, tick])
+  const who = useProfiles((rows || []).flatMap(r => [r.reporter, r.reported]))
+  const decide = async (r, action) => {
+    if (action === 'ban' && !confirm(`Ban ${who(r.reported)} completely?`)) return
+    setBusy(r.id)
+    const { error } = await sb.rpc('chat_resolve_report', { _id: r.id, _action: action, _note: notes[r.id] || '' })
+    setBusy(null)
+    if (error) return toast(error.message)
+    toast(action === 'ban' ? 'Student banned.' : 'Report dismissed.'); setTick(n => n + 1)
+  }
+  if (!rows) return <div className="clay tile empty">Loading…</div>
+  if (!rows.length) return <div className="clay tile empty">No chat reports.</div>
+  const sorted = [...rows].sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1))
+  return <div className="rlist">{sorted.map(r => { const [l, c] = CHAT_ST[r.status] || CHAT_ST.open; return (
+    <div className="clay tile rcard" key={r.id}>
+      <div className="rtop"><b>{who(r.reported)}</b><span className="pill" style={{ background: c }}>{l}</span></div>
+      <small className="mute">Reported by {who(r.reporter)} · {reasonLabel(r.reason)} · {day(r.created_at)}</small>
+      <div className="ch-ctx">{(r.context || []).map((m, i) => <p key={i} className={i === (r.context.length - 1) ? 'hit' : ''}><b>{m.sender === r.reported ? 'Reported' : 'Reporter'}:</b> {m.body || (m.reviewer ? '[shared a reviewer]' : '')}</p>)}</div>
+      {r.admin_note && <p className="note">Admin note: {r.admin_note}</p>}
+      {r.status === 'open' && <>
+        <input className="clay-in" style={{ width: '100%', boxSizing: 'border-box' }} placeholder="Note (shown to the student if banned)" maxLength={300} value={notes[r.id] || ''} onChange={e => setNotes(n => ({ ...n, [r.id]: e.target.value }))} />
+        <div className="acts">
+          <button className="btn" disabled={busy === r.id} onClick={() => decide(r, 'dismiss')}>Dismiss</button>
+          <button className="btn pri" disabled={busy === r.id} onClick={() => decide(r, 'ban')}>Ban student</button>
+          <button className="btn" onClick={() => onOpenProfile?.(r.reported)}>Open profile</button>
+        </div>
+      </>}
     </div>) })}</div>
 }
 

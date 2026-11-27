@@ -35,7 +35,7 @@ export function ActiveLabel({ id }) {
   return useIsOnline(id) ? <span className="active-now"><i className="online-dot inline" aria-hidden="true" /> Active now</span> : null
 }
 
-export function OnlineDot({ id, className = '' }) {
+export function OnlineDot({ id, className = '', size }) {
   const on = useIsOnline(id)
-  return on ? <i className={`online-dot ${className}`} title="Active now" role="img" aria-label="Active now" /> : null
+  return on ? <i className={`online-dot ${className}`} style={size ? { width: size, height: size } : undefined} title="Active now" role="img" aria-label="Active now" /> : null
 }

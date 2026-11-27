@@ -27,6 +27,7 @@ const P = {
   school: <path d="M3 21h18M5 21V9l7-5 7 5v12M9 21v-6h6v6M12 11h.01" />,
   x: <path d="M6 6l12 12M18 6L6 18" />,
   check: <path d="M5 12l5 5L20 7" />,
+  download: <path d="M12 4v11M7 11l5 5 5-5M4 20h16" />,
   alert: <path d="M12 3l10 18H2zM12 10v4.500M12 17.500h.01" />,
   back: <path d="M19 12H5M11 6l-6 6 6 6" />,
   clip: <path d="M21 11l-9 9a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8" />,

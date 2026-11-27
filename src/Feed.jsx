@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { sb } from './supabase'
 import Avatar from './UserAvatar'
 import PostCard from './PostCard'
 import Widgets from './Widgets'
@@ -12,6 +11,11 @@ import { MAX_IMAGES, checkImages, removePostImages, uploadPostImages } from './i
 import { mergeFirstPage, parsePostHash } from './feedLogic'
 import { MentionList, useMentions } from './mentions'
 import { color, fmtSize } from './lib'
+
+// v88: filter pills under the Feed title (client-side, on the posts already loaded)
+const FILTERS = [['all', 'All'], ['news', 'Announcements'], ['photos', 'Photos'], ['stats', 'Stats'], ['mine', 'Mine']]
+const passes = (f, p, me) => f === 'all' || (f === 'news' ? !!p.is_announcement : f === 'photos' ? !!p.images?.length : f === 'stats' ? !!p.stats : p.user_id === me && !p.is_anonymous)
+const openSearch = () => { const i = document.querySelector('.gsearch input'); if (i) { i.scrollIntoView({ block: 'center', behavior: 'smooth' }); i.focus({ preventScroll: true }) } }
 
 const LAYOUT_ICON = { compact: 'list', rings: 'target', weekly: 'bars', subjects: 'pie' }
 
@@ -77,13 +81,28 @@ function Composer({ me, person, admin, toast, onPosted }) {
     } catch (e) { removePostImages(up.paths); if (vid) removePostVideo(vid.path); toast(e.message) }
     setStep(''); setBusy(false)
   }
+  // v85: a clear way out. X (and Escape) closes the composer; if something was written we ask before throwing it away.
+  const hasDraft = !!(body.trim() || pics.length || video || share || ann || title.trim())
+  const reset = () => {
+    pics.forEach(p => URL.revokeObjectURL(p.url)); if (video) URL.revokeObjectURL(video.url)
+    setBody(''); mentions.reset(); setShare(false); setPics([]); setTitle(''); setVideo(null); setPin(false); setAnn(false); setAnon(false); setOpen(false)
+  }
+  const close = () => {
+    if (busy) return
+    if (hasDraft) { let ok = true; try { ok = window.confirm('Discard this post?') } catch { /* some in-app browsers block dialogs: just discard */ } if (!ok) return }
+    reset()
+  }
   if (!open && !body && !pics.length && !video && !share && !ann) return (
     <button type="button" className="clay tile comp-slim" onClick={() => setOpen(true)} data-testid="composer">
-      <Avatar person={person} size={38} /><span>Share what you’re studying…</span><span className="cs-go"><Icon name="edit" size={16} /> Post</span>
+      <Avatar person={person} size={40} /><span className="cs-ph">What are you studying today?</span><span className="cs-go" aria-hidden="true"><Icon name="image" size={18} /></span>
     </button>
   )
   return (
-    <div className={ann ? 'clay tile composer premium' : 'clay tile composer'} data-testid="composer">
+    <div className={ann ? 'clay tile composer sheet premium' : 'clay tile composer sheet'} data-testid="composer" role="group" aria-label={ann ? 'New announcement' : 'Create post'} onKeyDown={e => { if (e.key === 'Escape' && !mentions.open) { e.stopPropagation(); close() } }}>
+      <div className="comp-head">
+        <b>{ann ? 'New announcement' : anon ? 'Post anonymously' : 'Create post'}</b>
+        <button type="button" className="comp-x" onClick={close} aria-label="Close and discard post" title="Close"><Icon name="x" size={20} /></button>
+      </div>
       {ann && <div className="prem-ribbon"><Icon name="megaphone" size={13} /> New announcement <span className="prem-note">Posts as AraLab. Your name stays hidden.</span></div>}
       {ann && <input className="clay-in comp-title" value={title} maxLength={MAX_TITLE} onChange={e => setTitle(e.target.value)} placeholder="Headline (optional)" aria-label="Announcement headline" />}
       <div className="comp-row">
@@ -133,7 +152,7 @@ function Composer({ me, person, admin, toast, onPosted }) {
           {!ann && <AsToggle anonymous={anon} onChange={setAnon} />}
           {admin && <button type="button" className={ann ? 'tool prem-btn on' : 'tool prem-btn'} aria-pressed={ann} title="Announcement" aria-label="Announcement" onClick={() => toggleAnn(!ann)}><Icon name="megaphone" size={17} /><span className="tl"> Announcement</span></button>}
         </div>
-        <span className="comp-send"><small className="mute">{body.length}/{MAX_POST}</small><button className="btn pri" disabled={busy || empty} onClick={submit}>{busy ? (step || 'Posting…') : ann ? 'Publish announcement' : 'Post'}</button></span>
+        <span className="comp-send">{body.length > MAX_POST * 0.8 && <small className="mute">{body.length}/{MAX_POST}</small>}<button className="btn pri" disabled={busy || empty} onClick={submit}>{busy ? (step || 'Posting…') : ann ? 'Publish announcement' : 'Post'}</button></span>
       </div>
     </div>
   )
@@ -242,36 +261,10 @@ function ReviewerStrip({ items, me, onOpenLibrary, active = true }) {
   )
 }
 
-// Daily habit card: streak, today's goal (minutes, kept on this device) and a one-tap "continue" to the last reviewer studied
-function StudyCard({ me, items, onOpenLibrary }) {
-  const [st, setSt] = useState(null), [last, setLast] = useState(null), [goal, setGoal] = useState(() => { try { return Number(localStorage.getItem('aralab.goalMin')) || 20 } catch { return 20 } })
-  useEffect(() => {
-    let live = true
-    fetchStats(me).then(d => live && setSt(d)).catch(() => {})
-    sb.from('study_log').select('reviewer_id').eq('user_id', me).not('reviewer_id', 'is', null).order('at', { ascending: false }).limit(1).maybeSingle().then(({ data }) => live && setLast(data?.reviewer_id || null))
-    return () => { live = false }
-  }, [me])
-  const today = st?.days?.length ? Math.floor((st.days[st.days.length - 1].secs || 0) / 60) : 0, pct = Math.min(100, Math.round((today / goal) * 100))
-  const cont = last && (items || []).find(i => i.id === last && !i.removed_at)
-  const bump = d => { const g = Math.min(120, Math.max(5, goal + d)); setGoal(g); try { localStorage.setItem('aralab.goalMin', String(g)) } catch { /* private mode */ } }
-  return (
-    <section className="clay study-card" aria-label="Your study habit">
-      <div className="sc-streak"><Icon name="flame" size={22} /><b>{st?.streak || 0}</b><small>day streak</small></div>
-      <div className="sc-goal">
-        <div className="row spread"><b>Today’s goal</b><span className="mute">{today} / {goal} min <button className="link-btn" aria-label="Lower goal" onClick={() => bump(-5)}>−</button><button className="link-btn" aria-label="Raise goal" onClick={() => bump(5)}>+</button></span></div>
-        <div className="meter" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${pct}%` }} /></div>
-        <small className="mute">{pct >= 100 ? 'Goal reached. Keep your streak going tomorrow!' : st?.streak ? 'Study a bit today to keep your streak alive.' : 'Open a reviewer and study to start a streak.'}</small>
-      </div>
-      <button className="btn pri" onClick={onOpenLibrary}>{cont ? 'Continue studying' : 'Open Library'}</button>
-      {cont && <small className="mute sc-last">Last: {cont.title}</small>}
-    </section>
-  )
-}
-
 export default function Feed({ me, person, admin, toast, onOpenProfile, active = true, items, onOpenLibrary }) {
   const [posts, setPosts] = useState(null), [pinned, setPinned] = useState([]), [more, setMore] = useState(false), [busyMore, setBusyMore] = useState(false)
   const [one, setOne] = useState(() => parsePostHash(location.hash)), [single, setSingle] = useState(undefined)   // single-post (shared link) view
-  const alive = useRef(true)
+  const alive = useRef(true), [filter, setFilter] = useState('all')
   useEffect(() => () => { alive.current = false }, [])
 
   const loadFirst = useCallback(async () => {
@@ -319,15 +312,22 @@ export default function Feed({ me, person, admin, toast, onOpenProfile, active =
           </>
         ) : (
           <>
+            <header className="fd-head">
+              <h1 className="fd-title">Feed</h1>
+              <button type="button" className="fd-search" onClick={openSearch} aria-label="Search" title="Search"><Icon name="search" size={20} /></button>
+            </header>
+            <div className="fd-pills" role="tablist" aria-label="Filter posts">
+              {FILTERS.map(([k, label]) => <button key={k} type="button" role="tab" aria-selected={filter === k} className={filter === k ? 'fd-pill on' : 'fd-pill'} onClick={() => setFilter(k)}>{label}</button>)}
+            </div>
             <Composer me={me} person={person} admin={admin} toast={toast} onPosted={loadFirst} />
-            <details className="more feed-dash"><summary>Your streak, goals &amp; new reviewers</summary>
-              <StudyCard me={me} items={items} onOpenLibrary={q => onOpenLibrary(typeof q === 'string' ? q : '')} />
+            <div className="feed-dash">
               <ReviewerStrip items={items} me={me} onOpenLibrary={onOpenLibrary} active={active} />
-            </details>
+            </div>
             {posts === null && <PostSkeleton />}
-            {pinned.map(p => <PostCard key={'pin-' + p.id} post={p} {...common} />)}
+            {pinned.filter(p => passes(filter, p, me)).map(p => <PostCard key={'pin-' + p.id} post={p} {...common} />)}
             {posts?.length === 0 && !pinned.length && <div className="clay tile empty" data-testid="empty-feed">No posts yet. Be the first to share what you’re studying.</div>}
-            {posts?.filter(p => !p.is_pinned).map(p => <PostCard key={p.id} post={p} {...common} />)}
+            {posts?.length > 0 && filter !== 'all' && !pinned.concat(posts).some(p => passes(filter, p, me)) && <div className="clay tile empty">Nothing here yet in “{FILTERS.find(f => f[0] === filter)[1]}”.{more ? ' Try “Load older posts” below.' : ''}</div>}
+            {posts?.filter(p => !p.is_pinned && passes(filter, p, me)).map(p => <PostCard key={p.id} post={p} {...common} />)}
             {more && <button className="btn load-more" disabled={busyMore} onClick={loadMore}>{busyMore ? 'Loading…' : 'Load older posts'}</button>}
           </>
         )}

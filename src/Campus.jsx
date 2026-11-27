@@ -2,6 +2,7 @@
 // "Other universities": every other school with how many students it has. Type to find any university, follow a school,
 // or open one to see its students (and follow them too).
 // Everyone is loaded once (names and programs only) and filtered in the browser, so search and filters feel instant.
+import AstraApply from './AstraApply'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { sb } from './supabase'
 import { follow, unfollow } from './notifyApi'
@@ -161,7 +162,7 @@ function Directory({ me, mySchool, toast, onOpen }) {
   )
 }
 
-export default function Campus({ me, school, myProgram, toast, onOpenProfile, onSetSchool }) {
+export default function Campus({ me, canApply, school, myProgram, toast, onOpenProfile, onSetSchool }) {
   const [view, setView] = useState('mine'), [open, setOpen] = useState(null)
   const go = v => { setView(v); setOpen(null) }
   return (
@@ -170,6 +171,7 @@ export default function Campus({ me, school, myProgram, toast, onOpenProfile, on
         <button role="tab" aria-selected={view === 'mine'} className={view === 'mine' ? 'chip on' : 'chip'} onClick={() => go('mine')}><Icon name="school" size={14} /> My university</button>
         <button role="tab" aria-selected={view === 'others'} className={view === 'others' ? 'chip on' : 'chip'} onClick={() => go('others')}><Icon name="search" size={14} /> Other universities</button>
       </div>
+      {view === 'mine' && canApply && <AstraApply toast={toast} />}
       {view === 'mine' && <SchoolPeople me={me} school={school} myProgram={myProgram} toast={toast} onOpenProfile={onOpenProfile} onSetSchool={onSetSchool} />}
       {view === 'others' && !open && <Directory me={me} mySchool={school} toast={toast} onOpen={setOpen} />}
       {view === 'others' && open && <SchoolPeople key={open.school} others me={me} school={open.school} myProgram={myProgram} toast={toast} onOpenProfile={onOpenProfile}

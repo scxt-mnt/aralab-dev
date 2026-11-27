@@ -46,7 +46,7 @@ export function sendRequest({ me, label, files, body, signal }) {
       const row = { id: rid, ...body, files: up }
       if (!row.aids?.length) delete row.aids          // keeps working even if the database was not upgraded yet
       const { error } = await sb.from('reviewer_requests').insert(row)
-      if (error) throw /row-level security/i.test(error.message) ? new Error('Too many requests are still starting. Wait a moment and try again.') : error
+      if (error) throw /row-level security/i.test(error.message) ? new Error('Too many requests are still starting. Wait a moment and try again.') : /rr_limits|check constraint/i.test(error.message) ? new Error('The database still limits a request to 8 files. The admin must re-run supabase-setup.sql once (v86), or you can send fewer files at a time.') : error
       job.step()
     } catch (err) { if (up.length) await sb.storage.from('notes').remove(up.flatMap(pathsOf)); throw err }
   }).then(() => rid)

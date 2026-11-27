@@ -40,6 +40,6 @@ export default function Avatar({ person, size = 40, onClick }) {
   const inner = url && !bad
     ? <span className="av av-round" style={{ width: size, height: size }}><img src={retry ? url + (url.includes('?') ? '&' : '?') + 'r=1' : url} alt="" decoding="async" {...(retry ? {} : { referrerPolicy: 'no-referrer' })} onError={() => (retry ? setBad(true) : setRetry(true))} /></span>
     : <div className="av" style={{ width: size, height: size, fontSize: size * 0.42 }}>{name[0]?.toUpperCase()}</div>
-  const dot = id && !person?.anonymous ? <OnlineDot id={id} className={size < 34 ? 'sm' : ''} /> : null
+  const dot = id && !person?.anonymous ? <OnlineDot id={id} className={size < 34 ? 'sm' : ''} size={Math.max(9, Math.min(16, Math.round(size * 0.3)))} /> : null
   return <span className="av-wrap">{onClick ? <button type="button" className="av-btn" onClick={onClick} aria-label={`Open ${name}'s profile`}>{inner}</button> : inner}{dot}</span>
 }

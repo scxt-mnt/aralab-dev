@@ -331,9 +331,31 @@ export function convertBytes(u8, { name = 'file', type = '' } = {}) {
 
 export const convertedName = name => `${String(name).replace(/\.[^.]+$/, '')} (from ${extOf(name) || 'file'}).txt`
 
-// File -> File. PDFs, images and plain text pass through untouched; everything else becomes a text/plain File.
+// v86: big phone photos (3-8 MB each) made a batch of images blow the 40 MB request cap and take minutes to upload.
+// Anything over 1.5 MB is redrawn at most 2200 px wide as a JPEG (still sharp enough to read notes). Small images, and any
+// image the browser cannot read, pass through untouched.
+export const SHRINK_OVER = 1.5 * 1024 * 1024, SHRINK_EDGE = 2200
+async function shrinkImage(file) {
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return file
+  if (!/^image\/(jpeg|png|webp)$/i.test(file.type) || file.size <= SHRINK_OVER) return file
+  let bmp
+  try { bmp = await createImageBitmap(file) } catch { return file }
+  try {
+    const k = Math.min(1, SHRINK_EDGE / Math.max(1, bmp.width, bmp.height)), c = document.createElement('canvas')
+    c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k))
+    const g = c.getContext('2d'); if (!g) return file
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height)
+    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.85))
+    if (!blob || blob.size >= file.size) return file
+    const out = new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' })
+    out.shrunk = file.name + file.size
+    return out
+  } catch { return file } finally { try { bmp.close?.() } catch { /* ignore */ } }
+}
+
+// File -> File. PDFs and plain text pass through untouched (big images are resized); everything else becomes a text/plain File.
 export async function convertFile(file) {
-  if (!needsConversion(file)) return file
+  if (!needsConversion(file)) return shrinkImage(file)
   const u8 = new Uint8Array(await file.arrayBuffer())
   const kind = kindOf(file)
   const { text } = convertBytes(u8, { name: file.name, type: file.type })

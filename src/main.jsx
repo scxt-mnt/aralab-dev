@@ -7,6 +7,7 @@ import { envMissing, testMode } from './supabase'
 import { stashIncoming } from './shareLink'
 import './styles.css'
 import { markInApp } from './inapp'
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && location.protocol === 'https:') window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))   // v86: makes AraLab installable
 markInApp()   // v84: adds class `inapp` to <html> inside Facebook / Messenger / Instagram browsers
 stashIncoming()   // v65: /r/<id> or ?r=<id> (a shared reviewer link): remember it, so it opens after sign-in
 const legal = /^\/(privacy|terms|delete-account)\/?$/.test(location.pathname) ? location.pathname.replace(/\//g, '') : /^#(privacy|terms|delete-account)$/.test(location.hash) ? location.hash.slice(1) : ''

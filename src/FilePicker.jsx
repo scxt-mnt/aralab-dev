@@ -12,24 +12,27 @@ export default function FilePicker({ files, onChange, stored = [], onRemoveStore
   const room = max - stored.length - files.length
 
   // v62: `convert(file)` (optional) turns Word / Excel / PowerPoint / CSV ... into a text file before it is checked and listed; it throws an Error with a sentence for the student
+  // v86: one bad file no longer throws away the rest of a big selection (e.g. 30 photos): it is skipped, the others are added, and one message says what was skipped.
   const add = async list => {
-    const next = [...files]
+    const next = [...files], skipped = []
     setBusy(true)
     try {
       for (const f0 of list) {
-        if (next.some(x => x.name === f0.name && x.size === f0.size || x.source === f0.name + f0.size)) continue
-        if (!isOk(f0)) return (onChange(next), onError(`${f0.name}: that file type isn’t supported.`))
+        if (next.some(x => x.name === f0.name && x.size === f0.size || x.source === f0.name + f0.size || x.shrunk === f0.name + f0.size)) continue
+        if (stored.length + next.length >= max) { skipped.push(`Up to ${max} files.`); break }
+        if (!isOk(f0)) { skipped.push(`${f0.name}: that file type isn’t supported.`); continue }
         let f = f0
         if (convert) {
-          try { f = await convert(f0) } catch (e) { return (onChange(next), onError(e?.convert ? e.message : `${f0.name}: could not be read.`)) }
-          if (f !== f0) { try { f.source = f0.name + f0.size } catch { /* ignore */ } }
+          try { f = await convert(f0) } catch (e) { skipped.push(e?.convert ? e.message : `${f0.name}: could not be read.`); continue }
+          if (f !== f0 && !f.shrunk) { try { f.source = f0.name + f0.size } catch { /* ignore */ } }
         }
         const lim = typeof maxBytes === 'function' ? maxBytes(f) : maxBytes
-        if (f.size > lim) return (onChange(next), onError(`${f.name} is over ${sizeText(lim)}.`))
-        if (stored.length + next.length >= max) return (onChange(next), onError(`Up to ${max} files.`))
+        if (f.size > lim) { skipped.push(`${f.name} is over ${sizeText(lim)}.`); continue }
         next.push(f)
+        if (list.length > 6) await new Promise(r => setTimeout(r, 0))      // let the screen breathe while a big batch is read
       }
       onChange(next)
+      if (skipped.length) onError(skipped.length === 1 ? skipped[0] : `${skipped[0]} (${skipped.length - 1} more file${skipped.length === 2 ? ' was' : 's were'} skipped.)`)
     } finally { setBusy(false) }
   }
   const Row = ({ name, size, thumb, tag, onRemove }) => (
@@ -50,7 +53,7 @@ export default function FilePicker({ files, onChange, stored = [], onRemoveStore
       {(stored.length > 0 || files.length > 0) && (
         <ul className="fp-list">
           {stored.map(f => <Row key={f.path} name={f.name} size={f.size} tag="uploaded" onRemove={() => onRemoveStored(f)} />)}
-          {files.map((f, i) => <Row key={f.name + f.size + i} name={f.name} size={f.size} thumb={urls[i]} tag={f.importContent ? 'finished reviewer — kept as-is' : f.fromLink ? `from ${f.fromLink}` : f.source ? 'converted to text' : ''} onRemove={() => onChange(files.filter((_, j) => j !== i))} />)}
+          {files.map((f, i) => <Row key={f.name + f.size + i} name={f.name} size={f.size} thumb={urls[i]} tag={f.importContent ? 'finished reviewer — kept as-is' : f.fromLink ? `from ${f.fromLink}` : f.shrunk ? 'resized' : f.source ? 'converted to text' : ''} onRemove={() => onChange(files.filter((_, j) => j !== i))} />)}
         </ul>)}
     </div>
   )

@@ -4,33 +4,35 @@ import { META, META_V47, META_V80 } from './lib'
 import Login from './Login'
 import Feed from './Feed'
 import Library from './Library'
+import Chat from './Chat'
 import Profile from './Profile'
 import Bell from './Bell'
 import { importGooglePhoto } from './avatar'
 import Onboarding from './Onboarding'
 import Requests from './Requests'
 import Classroom from './Classroom'
-import StartCards from './StartCards'
-import Astra from './Astra'
 import Moderation from './Moderation'
 import Ranking from './Ranking'
 import Campus from './Campus'
 import Search from './Search'
 import UploadBar from './UploadBar'
 import TaskToast from './TaskToast'
+import InstallBanner from './InstallApp'
 import Welcome from './Welcome'
 import { AppSkeleton } from './Skeleton'
 import { AstraCtx } from './AstraBadge'
 import ErrorBoundary from './ErrorBoundary'
 import Icon, { Logo } from './Icons'
-import FlowNext from './FlowNext'
 import SpeedDial from './SpeedDial'
 import { PresenceCtx, OnlineDot, usePresence } from './presence'
 import { takeShared } from './shareLink'
+import { startInbox, unreadTotal, onChatEvent, chatState } from './chatApi'
+import { pingSeen } from './seenPing'
+import { badgeText } from './chatLogic'
 
 export default function App() {
   const [session, setSession] = useState(null), [ready, setReady] = useState(false)
-  const [admin, setAdmin] = useState(false), [astraSchool, setAstraSchool] = useState(null), [astraMap, setAstraMap] = useState({}), [gq, setGq] = useState(''), [profileError, setProfileError] = useState(''), [retry, setRetry] = useState(0), [jump, setJump] = useState(null), [libJump, setLibJump] = useState(null), [openId, setOpenId] = useState(null), [items, setItems] = useState([])
+  const [admin, setAdmin] = useState(false), [astraSchool, setAstraSchool] = useState(null), [astraMap, setAstraMap] = useState({}), [gq, setGq] = useState(''), [profileError, setProfileError] = useState(''), [retry, setRetry] = useState(0), [libJump, setLibJump] = useState(null), [openId, setOpenId] = useState(null), [items, setItems] = useState([]), [chatTo, setChatTo] = useState(null), [chatUnread, setChatUnread] = useState(0)
   const [texts, setTexts] = useState({}), [textsWanted, setTextsWanted] = useState(false)
   const [tab, rawSetTab] = useState('feed'), [msg, setMsg] = useState(''), [welcome, setWelcome] = useState(false), [welcomeStart, setWelcomeStart] = useState(0), [libLoading, setLibLoading] = useState(true)
   // Keep-alive tabs: a tab you already opened stays mounted (just hidden), so switching back is instant and keeps its scroll/search/open item.
@@ -46,7 +48,9 @@ export default function App() {
     requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, m.scroll[next] || 0)))
   }, [])
   const [profile, setProfile] = useState({ display_name: '', weekly_goal: 5, avatar_url: '', onboarded: false, school: '', program: '', institute: '', bio: '' }), [profileLoaded, setProfileLoaded] = useState(false), [profileId, setProfileId] = useState(null)
+  const [chatSeen, setChatSeen] = useState(() => { try { return localStorage.getItem('rl-chat-seen') === '1' } catch { return true } })
   const [gcSeen, setGcSeen] = useState(() => { try { return localStorage.getItem('rl-gc-seen') === '1' } catch { return true } })
+  useEffect(() => { if (tab === 'chat' && !chatSeen) { try { localStorage.setItem('rl-chat-seen', '1') } catch { /* ignore */ } setChatSeen(true) } }, [tab, chatSeen])   // v96: the "New" dot on Chat goes away once it was opened
   useEffect(() => { if (tab === 'classroom' && !gcSeen) { try { localStorage.setItem('rl-gc-seen', '1') } catch { /* ignore */ } setGcSeen(true) } }, [tab, gcSeen])
   const [nudge, setNudge] = useState(true), [theme, setTheme] = useState(() => localStorage.getItem('rl-theme') || 'light')
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('rl-theme', theme) }, [theme])
@@ -150,6 +154,24 @@ export default function App() {
     return () => { sb.removeChannel(ch) }
   }, [uidKey, reload, toast])
 
+  // v93 chat: one realtime channel for the whole app (new messages to me), the unread badge, and a toast when you are not in that conversation
+  useEffect(() => {
+    if (!uidKey) { setChatUnread(0); return }
+    let t = null
+    const count = () => { clearTimeout(t); t = setTimeout(() => unreadTotal(uidKey).then(setChatUnread), 400) }
+    count()
+    const off = startInbox(uidKey)
+    const unsub = onChatEvent(e => { count(); if (e.type === 'message' && chatState.openConv !== e.message.conversation_id) toast('New message') })
+    return () => { clearTimeout(t); off(); unsub() }
+  }, [uidKey, toast])
+  // v96: remember when this student was last here (private row, at most every 6 hours) so the daily cron only e-mails people who have really been away
+  useEffect(() => {
+    if (!uidKey) return
+    pingSeen(uidKey)
+    const vis = () => { if (document.visibilityState === 'visible') pingSeen(uidKey) }
+    document.addEventListener('visibilitychange', vis)
+    return () => document.removeEventListener('visibilitychange', vis)
+  }, [uidKey])
   const openReviewer = id => { setProfileId(null); setTab('library'); setOpenId({ id, n: Date.now() }) }
   // v65: a shared reviewer link (/r/<id>) opens that reviewer once the student is signed in, set up, and the Library has loaded
   useEffect(() => {
@@ -166,13 +188,14 @@ export default function App() {
   if (profile.banned) return <div className="login"><div className="clay tile" style={{ maxWidth: 420, textAlign: 'center' }}><h2>Your account is banned</h2><p className="mute">{profile.ban_reason || 'You broke the community rules.'}</p><p className="mute">If you think this is a mistake, contact the admin.</p><button className="btn" onClick={() => sb.auth.signOut()}>Sign out</button></div></div>
   if (!profile.onboarded) return <Onboarding user={user} profile={profile} onDone={p => { setProfile(p); openGuide(0) }} />
   const avatar = profile.avatar_url || user.user_metadata?.avatar_url, name = profile.display_name || user.user_metadata?.full_name || user.email
-  const KEPT = ['feed', 'campus', 'rank', 'requests', 'classroom', 'mod', 'astra', 'library'], shownTab = tab === 'search' ? '' : tab === 'mod' && !(admin || astraSchool) ? 'library' : KEPT.includes(tab) ? tab : 'library'
+  const KEPT = ['feed', 'chat', 'campus', 'rank', 'requests', 'classroom', 'mod', 'library'], shownTab = tab === 'search' ? '' : tab === 'mod' && !(admin || astraSchool) ? 'library' : KEPT.includes(tab) ? tab : 'library'
   if (shownTab) tabMeta.current.seen.add(shownTab)
   // v48: two pairs of tabs share one nav button and switch with a small tab bar at the top of the page
-  const hub = shownTab === 'library' || shownTab === 'requests' || shownTab === 'classroom' ? { label: 'Library', tabs: [['library', 'Browse', 'library'], ['requests', admin ? 'Requests' : 'Create', 'sparkles'], ['classroom', 'Classroom', 'school']] }
-    : shownTab === 'astra' || shownTab === 'rank' || shownTab === 'campus' ? { label: 'University Astra', tabs: [['astra', 'School guide', 'cap'], ['rank', 'Ranking', 'award'], ['campus', 'My university', 'school']] } : null
+  const hub = shownTab === 'library' || shownTab === 'requests' || shownTab === 'classroom' ? { label: 'Library', tabs: [['library', 'Browse', 'library'], ['requests', admin ? 'Requests' : 'Create', 'sparkles']] }
+    : shownTab === 'rank' || shownTab === 'campus' ? { label: 'Campus', tabs: [['rank', 'Ranking', 'award'], ['campus', 'My university', 'school']] } : null
   const myOpen = profileId === user.id
-  const go = t => { setProfileId(null); setTab(t) }
+  // v89: tapping the tab you are already on scrolls back to the top (like every phone app)
+  const go = t => { if (t === tab && !profileId) { try { window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }) } catch { /* ignore */ } } setProfileId(null); setTab(t) }
   // speed dial: jump to a screen; for the Feed also put the cursor in the post box so "Post in the Feed" really starts a post
   const dialGo = it => { go(it.tab); if (it.id === 'feed') setTimeout(() => { const t = document.querySelector('.composer textarea'); if (t) { t.scrollIntoView({ behavior: 'smooth', block: 'center' }); t.focus({ preventScroll: true }) } }, 450) }
   const pane = (k, node) => (shownTab === k || tabMeta.current.seen.has(k)) ? <div key={`${k}-${tabMeta.current.gen[k] || 0}`} className="tabpane" hidden={shownTab !== k}><ErrorBoundary>{node}</ErrorBoundary></div> : null
@@ -188,6 +211,7 @@ export default function App() {
           if (n.kind === 'follow') return setProfileId(n.actor_id)
           setProfileId(null)
           if (n.kind === 'post') return setTab('feed')
+          if (n.kind === 'chat_report') return
           if (['mention', 'comment', 'comment_reply', 'comment_reaction'].includes(n.kind)) {
             setTab('feed')
             if (n.ref) location.hash = `#post=${n.ref}`
@@ -195,14 +219,15 @@ export default function App() {
           }
           if (n.kind === 'task_request') return setTab(admin ? 'requests' : 'mod')
           if (n.kind === 'task_flag') return setTab(admin ? 'library' : 'mod')
-          if (n.kind === 'task_app' || n.kind === 'task_ban' || n.kind === 'task_gen') return setTab('mod')
+          if (n.kind === 'task_app' || n.kind === 'task_ban' || n.kind === 'task_gen' || n.kind === 'task_chat_report') return setTab('mod')
           if (n.kind === 'gen_pause' || n.kind === 'gen_resume') return setTab('requests')
           setTab('library')
         }} />
         <nav aria-label="Main">
           <button className={!myOpen && tab === 'feed' ? 'nav on' : 'nav'} onClick={() => go('feed')}><Icon name="feed" /> Feed</button>
           <button className={!myOpen && (tab === 'library' || tab === 'requests' || tab === 'classroom') ? 'nav on' : 'nav'} onClick={() => go('library')}><Icon name="library" /> Library{!gcSeen && <i className="new-dot" aria-label="New: Google Classroom" />}</button>
-          <button className={!myOpen && (tab === 'astra' || tab === 'rank' || tab === 'campus') ? 'nav on' : 'nav'} onClick={() => go('astra')}><Icon name="cap" /> <span className="nl-full">University Astra</span><span className="nl-short">Astra</span></button>
+          <button className={!myOpen && tab === 'chat' ? 'nav on' : 'nav'} onClick={() => go('chat')}><Icon name="message" /> Chat{chatUnread === 0 && !chatSeen && <i className="new-dot" aria-label="New: Chat" />}{chatUnread > 0 && <i className="nav-badge" aria-label={`${chatUnread} unread messages`}>{badgeText(chatUnread)}</i>}</button>
+          <button className={!myOpen && (tab === 'rank' || tab === 'campus') ? 'nav on' : 'nav'} onClick={() => go('rank')}><Icon name="cap" /> Campus</button>
           {(admin || astraSchool) && <button className={!myOpen && tab === 'mod' ? 'nav on' : 'nav'} onClick={() => go('mod')}><Icon name="flag" /> <span className="nl-full">{admin ? 'Moderation' : 'Astra desk'}</span><span className="nl-short">{admin ? 'Mod' : 'Desk'}</span></button>}
           {/* phones: "My" lives in the bottom bar (profile, points, settings). Desktop keeps the profile chip at the bottom of the sidebar. */}
           <button className={myOpen ? 'nav nav-my on' : 'nav nav-my'} onClick={() => setProfileId(myOpen ? null : user.id)} aria-label="My profile" aria-pressed={myOpen}>
@@ -228,25 +253,23 @@ export default function App() {
           <div className="nudge" role="note"><Icon name="cap" size={18} /><span>Add your program and a short bio so classmates can find you.</span>
             <button className="btn pri" onClick={() => setProfileId(user.id)}>Add now</button><button className="icon-btn" aria-label="Dismiss" onClick={() => setNudge(false)}><Icon name="x" size={16} /></button></div>
         )}
-        {hub && <div className="subtabs hub" role="tablist" aria-label={hub.label}>{hub.tabs.map(([k, label, ic]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'subtab on' : 'subtab'} onClick={() => setTab(k)}><Icon name={ic} size={16} /> {label}{k === 'classroom' && !gcSeen && <i className="new-pill">New</i>}</button>)}</div>}
-        {shownTab === 'library' && <StartCards mode="library" go={setTab} />}
-        {shownTab === 'requests' && <StartCards mode="requests" go={setTab} />}
-        {shownTab === 'classroom' && <StartCards mode="classroom" go={setTab} />}
-        {tab === 'search' && <Search q={gq} me={user.id} admin={admin} items={full} toast={toast} onOpenProfile={setProfileId} onOpenGuide={s => { setJump({ s, n: Date.now() }); setTab('astra') }} onOpenLibrary={() => setTab('library')} />}
+        {hub && <div className="subtabs hub" role="tablist" aria-label={hub.label}>{hub.tabs.map(([k, label, ic]) => <button key={k} type="button" role="tab" aria-selected={tab === k || (k === 'requests' && tab === 'classroom')} className={tab === k || (k === 'requests' && tab === 'classroom') ? 'subtab on' : 'subtab'} onClick={() => setTab(k)}><Icon name={ic} size={16} /> {label}{k === 'classroom' && !gcSeen && <i className="new-pill">New</i>}</button>)}</div>}
+        {(shownTab === 'requests' || shownTab === 'classroom') && <div className="subtabs" role="tablist" aria-label="Where are your notes?">{[['requests', 'Upload notes', 'sparkles'], ['classroom', 'Google Classroom', 'school']].map(([k, label, ic]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'subtab on' : 'subtab'} onClick={() => setTab(k)}><Icon name={ic} size={16} /> {label}{k === 'classroom' && !gcSeen && <i className="new-pill">New</i>}</button>)}</div>}
+        {tab === 'search' && <Search q={gq} me={user.id} admin={admin} items={full} toast={toast} onOpenProfile={setProfileId} onOpenLibrary={() => setTab('library')} />}
         {pane('feed', <Feed active={tab === 'feed'} items={items} onOpenLibrary={() => setTab('library')} me={user.id} person={{ user_id: user.id, display_name: name, avatar_url: avatar }} admin={admin} toast={toast} onOpenProfile={setProfileId} />)}
-        {pane('campus', <Campus me={user.id} school={profile.school} myProgram={profile.program} toast={toast} onOpenProfile={setProfileId} onSetSchool={() => setProfileId(user.id)} />)}
+        {pane('campus', <Campus me={user.id} canApply={!admin && !astraSchool} school={profile.school} myProgram={profile.program} toast={toast} onOpenProfile={setProfileId} onSetSchool={() => setProfileId(user.id)} />)}
         {pane('rank', <Ranking me={user.id} school={profile.school} toast={toast} onOpenProfile={setProfileId} />)}
         {pane('requests', <Requests session={session} admin={admin} items={items} toast={toast} onOpenLibrary={q => { setLibJump(typeof q === 'string' && q ? { q, n: Date.now() } : null); setTab('library') }} onChanged={reload} />)}
         {pane('classroom', <Classroom session={session} admin={admin} items={items} toast={toast} onOpenLibrary={q => { setLibJump(typeof q === 'string' && q ? { q, n: Date.now() } : null); setTab('library') }} onChanged={reload} />)}
         {(admin || astraSchool) && pane('mod', <Moderation me={user.id} admin={admin} school={astraSchool} toast={toast} onChanged={reload} onOpenProfile={setProfileId} />)}
-        {pane('astra', <Astra jump={jump} admin={admin} me={user.id} astraSchool={astraSchool} school={profile.school} toast={toast} onSetSchool={() => setProfileId(user.id)} />)}
+        {pane('chat', <Chat me={user.id} active={tab === 'chat'} items={items} toast={toast} startWith={chatTo} onOpenProfile={setProfileId} onOpenReviewer={openReviewer} />)}
         {pane('library', <Library jump={libJump} openId={openId} loading={libLoading} wantText={wantText} items={full} admin={admin} astraSchool={astraSchool} reload={reload} toast={toast} me={user.id} school={profile.school} program={profile.program} onOpenProfile={setProfileId} />)}
-        {tab !== 'search' && !myOpen && <FlowNext tab={shownTab} go={go} openMy={() => setProfileId(user.id)} openWelcome={() => openGuide(0)} />}
       </main>
-      {profileId && <ErrorBoundary><Profile key={profileId} onOpenReviewer={openReviewer} viewId={profileId} user={user} avatar={avatar} admin={admin} profile={profile} items={items} theme={theme} setTheme={setTheme} onSaved={r => setProfile(p => ({ ...p, ...r }))} onClose={() => setProfileId(null)} toast={toast} onOpenProfile={setProfileId} /></ErrorBoundary>}
+      {profileId && <ErrorBoundary><Profile key={profileId} onOpenReviewer={openReviewer} onMessage={id => { setProfileId(null); setChatTo({ id, n: Date.now() }); setTab('chat') }} viewId={profileId} user={user} avatar={avatar} admin={admin} profile={profile} items={items} theme={theme} setTheme={setTheme} onSaved={r => setProfile(p => ({ ...p, ...r }))} onClose={() => setProfileId(null)} toast={toast} onOpenProfile={setProfileId} /></ErrorBoundary>}
       <SpeedDial tab={shownTab} onGo={dialGo} onGuide={openGuide} />
-      {welcome && <Welcome start={welcomeStart} onClose={() => setWelcome(false)} onCreate={() => { setWelcome(false); setTab('requests') }} onAstra={() => { setWelcome(false); setTab('astra') }} />}
+      {welcome && <Welcome start={welcomeStart} onClose={() => setWelcome(false)} onCreate={() => { setWelcome(false); setTab('requests') }} />}
       <TaskToast />
+      <InstallBanner />
       <div className={msg ? 'toast on' : 'toast'} role="status">{msg}</div>
     </div>
     </PresenceCtx.Provider>

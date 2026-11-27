@@ -26,13 +26,17 @@ const untilText = iso => (new Date(iso).getFullYear() - new Date().getFullYear()
 const STALE_MS = 6 * 60 * 1000
 const isStale = r => r.status === 'generating' && (!r.reviewed_at || Date.now() - new Date(r.reviewed_at).getTime() > STALE_MS)
 const blank = { ...DEFAULT_SETTINGS, title: '' }
+// v86: pasted text becomes a normal text/plain file, so the whole upload + AI flow is unchanged (limit: what the AI reads of a text file)
+const PASTE_MAX = 60000          // the AI reads the first 60,000 characters of a text file (server/aiFiles.js)
+const pastedFile = text => new File([text], 'Pasted notes.txt', { type: 'text/plain' })
+const titleFromText = text => { const l = String(text).split('\n').map(x => x.trim()).find(Boolean) || ''; return (l.length > 60 ? l.slice(0, 60).replace(/\s+\S*$/, '') + '…' : l).replace(/^[#*\->\s]+/, '') || 'Pasted notes' }
 
 export default function Requests({ session, admin, toast, onOpenLibrary, onChanged, items = [] }) {
   const me = session.user.id
   const [view, setView] = useState(admin ? 'queue' : 'mine'), [rows, setRows] = useState([]), [loaded, setLoaded] = useState(false), [names, setNames] = useState({})
   // v75: the form starts from the last settings the student used (prompt, strategy, pictures, colour), like a saved workspace.
   const [form, setForm] = useState(() => ({ ...readSettings(session.user.id, 'create'), title: '' }))
-  const [files, setFiles] = useState([]), [link, setLink] = useState(''), [linkBusy, setLinkBusy] = useState(false)
+  const [files, setFiles] = useState([]), [paste, setPaste] = useState(''), [link, setLink] = useState(''), [linkBusy, setLinkBusy] = useState(false)
   const [pause, setPause] = useState(null)      // { until, reason } while the student's generation is paused by staff
   const [open, setOpen] = useState(!admin), [work, setWork] = useState(null), [notes, setNotes] = useState({}), [ai, setAi] = useState(null), [exp, setExp] = useState(null), [prog, setProg] = useState(null)
 
@@ -61,17 +65,20 @@ export default function Requests({ session, admin, toast, onOpenLibrary, onChang
   const subjectOptions = useMemo(() => { const m = {}; [...items.map(i => i.subject), ...rows.map(r => r.subject)].forEach(s => { if (s && s !== 'Unsorted') m[s] = (m[s] || 0) + 1 }); return uniqueOptions(Object.entries(m)) }, [items, rows])
   const submit = async e => {
     e.preventDefault()
-    const bad = await checkFiles(files)
+    // v86: text typed or pasted into the box is sent as one more notes file (Pasted notes.txt), exactly like an uploaded .txt
+    const text = paste.replace(/\r\n?/g, '\n').trim(), pasted = text ? [pastedFile(text)] : []
+    const all = [...files, ...pasted]
+    const bad = await checkFiles(all)
     if (bad) return toast(bad)
     // v75: every choice the student made is one settings object, shared with the Classroom flow.
     const s = cleanSettings(form)
     // v71: if the student uploaded a reviewer they already made, keep its content and only apply the layout
-    const list = files, imported = await findImportContent(list), keep = !!imported || list.some(isReviewerPdf)
+    const list = all, imported = await findImportContent(list), keep = !!imported || list.some(isReviewerPdf)
     // from here the upload runs in the background (progress bar at the top), so the student can keep using the app
-    const body = { title: form.title.trim() || imported?.title || titleFromFile(list[0].name) || 'My reviewer', subject: canonical(s.subject, subjectOptions) || 'Unsorted', template: 'studyflow', theme: s.theme, aids: cleanAids(s.aids), coverage: promptForRow(s) }
+    const body = { title: form.title.trim() || imported?.title || (!files.length && text ? titleFromText(text) : titleFromFile(list[0].name)) || 'My reviewer', subject: canonical(s.subject, subjectOptions) || 'Unsorted', template: 'studyflow', theme: s.theme, aids: cleanAids(s.aids), coverage: promptForRow(s) }
     writeSettings(me, s, 'create')
     setForm({ ...blank, subject: s.subject, prompt: s.prompt, aids: s.aids, theme: s.theme, visuals: s.visuals })
-    setFiles([]); setOpen(false); setView('mine')
+    setFiles([]); setPaste(''); setOpen(false); setView('mine')
     // v77: the whole job is one cancellable toast (upload -> pictures -> AI). Cancel stops it and removes the half-made request.
     const task = startTask(`Creating “${body.title}”`)
     let made = null
@@ -175,6 +182,12 @@ export default function Requests({ session, admin, toast, onOpenLibrary, onChang
           <FilePicker files={files} onChange={setFiles} max={MAX_FILES} maxBytes={f => maxBytesFor(typeOf(f))} isOk={anyFile} convert={convertFile} onError={toast} accept={ACCEPT} hint={LIMIT_HINT} />
           {files.some(f => f.importContent) && <div className="clay tile import-note"><Icon name="sparkles" size={16} /><span><b>Finished reviewer detected.</b> We’ll keep its sections, terms, cards and quiz exactly as they are and only apply the Study Flow layout — the AI will not rewrite it.</span></div>}
           {!files.some(f => f.importContent) && files.some(isReviewerPdf) && <div className="clay tile import-note"><Icon name="sparkles" size={16} /><span><b>Finished reviewer detected.</b> This PDF is read as a reviewer and kept as it is, then shown in the Study Flow layout — the AI will not rewrite or shorten it.</span></div>}
+          <div className="pastebox">
+            <label>Or type / paste your notes <small className="mute">no file needed</small>
+              <textarea className="clay-in" rows="5" maxLength={PASTE_MAX} value={paste} onChange={e => setPaste(e.target.value)} placeholder="Paste text from your notes, a lesson, a chat or an article here…" />
+            </label>
+            {paste.trim() && <div className="pb-row"><small className="mute">{paste.trim().split(/\s+/).length.toLocaleString('en')} words · sent as “Pasted notes”, together with any files above.</small><button type="button" className="btn" onClick={() => setPaste('')}>Clear</button></div>}
+          </div>
           <details className="more"><summary>Paste a link instead</summary>
           <div className="linkrow">
             <input className="clay-in" type="url" inputMode="url" aria-label="Paste a link" placeholder="Or paste a link: Google Docs / Slides / Drive, a web page, a PDF…" value={link} onChange={e => setLink(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addLink() } }} />
@@ -184,13 +197,13 @@ export default function Requests({ session, admin, toast, onOpenLibrary, onChang
           <label>What should the AI focus on? <small className="mute">optional</small><textarea className="clay-in" rows="2" maxLength={PROMPT_MAX} value={form.prompt || ''} onChange={e => setForm(f => ({ ...f, prompt: e.target.value }))} placeholder="e.g. Explain simply, add examples, focus on exam topics" /></label>
           <details className="more">
             <summary>More options <small className="mute">· {settingsSummary(form)}</small></summary>
-          <label>Title <small className="mute">optional · we use your file name</small><input className="clay-in" maxLength={120} value={form.title} onChange={set('title')} placeholder={files[0] ? titleFromFile(files[0].name) : 'e.g. Cell Biology Midterm'} /></label>
+          <label>Title <small className="mute">optional · we use your file name</small><input className="clay-in" maxLength={120} value={form.title} onChange={set('title')} placeholder={files[0] ? titleFromFile(files[0].name) : paste.trim() ? titleFromText(paste) : 'e.g. Cell Biology Midterm'} /></label>
             <ReviewSettings value={form} onChange={v => setForm(f => ({ ...f, ...v }))} subjectOptions={subjectOptions} idPrefix="rq" hidePrompt />
           {form.visuals !== 'none' && (visualFiles(files).length > 0
             ? <small className="mute rset-files"><Icon name="eye" size={13} /> {Math.min(visualFiles(files).length, visualMax(form.visuals))} of your {visualFiles(files).length} picture{visualFiles(files).length === 1 ? '' : 's'} will be used.</small>
             : <small className="mute rset-files"><Icon name="eye" size={13} /> Add images (or a lesson video) and they will be placed in the reviewer.</small>)}
           </details>
-          <button className="btn pri big" disabled={!files.length}><Icon name="sparkles" size={16} /> Generate reviewer</button>
+          <button className="btn pri big" disabled={!files.length && !paste.trim()}><Icon name="sparkles" size={16} /> Generate reviewer</button>
           <small className="mute">Study notes only. Pictures and diagrams are added automatically.</small>
         </form>
       )}

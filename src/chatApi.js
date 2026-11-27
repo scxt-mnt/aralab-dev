@@ -1,0 +1,139 @@
+// Chat (v93), data layer. Direct messages only. Needs supabase-chat.sql (test mode has its own in-memory version).
+// Realtime cost stays small on purpose: ONE channel for the whole app (new messages addressed to me) plus ONE channel
+// while a conversation is open (read receipts and deletes). Typing indicators are not stored anywhere.
+import { sb } from './supabase'
+import { otherId, unreadByConv } from './chatLogic'
+
+export const PAGE = 40
+export const chatState = { openConv: null }       // which conversation is on screen right now (so a toast is not shown for it)
+
+const listeners = new Set()
+export const onChatEvent = fn => { listeners.add(fn); return () => listeners.delete(fn) }
+const fire = e => listeners.forEach(fn => { try { fn(e) } catch { /* one broken listener must not stop the others */ } })
+
+const fail = e => { throw new Error(/relation|schema cache|function .* does not exist|could not find/i.test(e.message || '') ? 'Chat is not set up yet. Run supabase-chat.sql in Supabase.' : (e.message || 'Something went wrong.')) }
+
+// app-wide: new messages sent to me
+export function startInbox(me) {
+  const ch = sb.channel('chat-in-' + me)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `recipient_id=eq.${me}` }, p => {
+      if (p.new?.recipient_id === me) fire({ type: 'message', message: p.new })
+    }).subscribe()
+  return () => sb.removeChannel(ch)
+}
+
+// only while a conversation is open: the other person read my messages, or somebody deleted one
+export function watchConversation(convId, cb) {
+  const ch = sb.channel('chat-c-' + convId)
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` }, p => {
+      if (p.new?.conversation_id === convId) cb(p.new)
+    }).subscribe()
+  return () => sb.removeChannel(ch)
+}
+
+export async function unreadTotal(me) {
+  const { count, error } = await sb.from('messages').select('id', { count: 'exact', head: true }).eq('recipient_id', me).is('read_at', null).is('deleted_at', null)
+  return error ? 0 : (count || 0)
+}
+
+async function unreadCounts(me) {
+  const { data } = await sb.from('messages').select('conversation_id').eq('recipient_id', me).is('read_at', null).is('deleted_at', null).limit(500)
+  return unreadByConv(data || [])
+}
+
+export async function listConversations(me) {
+  const { data, error } = await sb.from('conversations').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('last_at', { ascending: false }).limit(80)
+  if (error) fail(error)
+  const rows = (data || []).filter(c => c.user_a === me || c.user_b === me)
+  if (!rows.length) return []
+  const ids = rows.map(c => otherId(c, me))
+  const [{ data: people }, unread, blocked] = await Promise.all([
+    sb.from('profiles').select('user_id,display_name,avatar_url,school').in('user_id', ids),
+    unreadCounts(me),
+    blockedIds(me).catch(() => new Set()),
+  ])
+  return rows.map(c => {
+    const oid = otherId(c, me)
+    return { ...c, other: (people || []).find(p => p.user_id === oid) || { user_id: oid, display_name: 'Student' }, unread: unread[c.id] || 0, blocked: blocked.has(oid) }
+  })
+}
+
+export async function loadMessages(convId, before) {
+  let q = sb.from('messages').select('*').eq('conversation_id', convId).order('created_at', { ascending: false }).limit(PAGE)
+  if (before) q = q.lt('created_at', before)
+  const { data, error } = await q
+  if (error) fail(error)
+  return { rows: [...(data || [])].reverse(), more: (data || []).length >= PAGE }
+}
+
+export async function openChat(other) {
+  const { data, error } = await sb.rpc('chat_open', { _other: other })
+  if (error) fail(error)
+  return data
+}
+
+// v97: status of a conversation ('accepted' | 'request' | 'declined') and who started it
+export async function getConversation(id) {
+  const { data } = await sb.from('conversations').select('id,status,requester').eq('id', id).maybeSingle()
+  return data || null
+}
+export async function acceptRequest(id) { const { error } = await sb.rpc('chat_accept', { _conv: id }); if (error) fail(error) }
+export async function declineRequest(id) { const { error } = await sb.rpc('chat_decline', { _conv: id }); if (error) fail(error) }
+
+export async function sendMessage({ conv, me, to, body, reviewerId }) {
+  const { data, error } = await sb.from('messages').insert({ conversation_id: conv, sender_id: me, recipient_id: to, body, reviewer_id: reviewerId || null }).select().single()
+  if (error) fail(error)
+  return data
+}
+
+export async function markRead(conv) {
+  const { error } = await sb.rpc('chat_mark_read', { _conv: conv })
+  if (!error) fire({ type: 'read', conv })
+}
+
+export async function deleteMessage(id) {
+  const { error } = await sb.rpc('chat_delete_message', { _id: id })
+  if (error) fail(error)
+}
+
+export async function getPerson(id) {
+  const { data } = await sb.from('profiles').select('user_id,display_name,avatar_url,school').eq('user_id', id).maybeSingle()
+  return data || { user_id: id, display_name: 'Student' }
+}
+
+const sanitize = s => String(s || '').replace(/[,()*"\\%_]/g, ' ').trim()
+
+export async function searchPeople(me, q) {
+  const c = sanitize(q)
+  let query = sb.from('profiles').select('user_id,display_name,avatar_url,school,student_no').neq('user_id', me).order('display_name').limit(15)
+  if (c) query = query.or(`display_name.ilike.%${c}%,student_no.ilike.%${c}%`)
+  const { data } = await query
+  const s = c.toLowerCase()
+  return (data || []).filter(p => !s || (p.display_name || '').toLowerCase().includes(s) || (p.student_no || '').toLowerCase().includes(s))
+}
+
+export async function followedPeople(me) {
+  const { data } = await sb.from('follows').select('followee').eq('follower', me).limit(30)
+  const ids = (data || []).map(r => r.followee)
+  if (!ids.length) return []
+  const r = await sb.from('profiles').select('user_id,display_name,avatar_url,school').in('user_id', ids)
+  return r.data || []
+}
+
+// v94: block and report
+export async function blockedIds(me) {
+  const { data } = await sb.from('chat_blocks').select('blocked').eq('blocker', me).limit(500)
+  return new Set((data || []).map(r => r.blocked))
+}
+export async function blockUser(me, id) {
+  const { error } = await sb.from('chat_blocks').insert({ blocker: me, blocked: id })
+  if (error && !/duplicate|unique/i.test(error.message || '')) fail(error)
+}
+export async function unblockUser(me, id) {
+  const { error } = await sb.from('chat_blocks').delete().eq('blocker', me).eq('blocked', id)
+  if (error) fail(error)
+}
+export async function reportMessage(id, reason) {
+  const { error } = await sb.rpc('chat_report', { _message: id, _reason: reason })
+  if (error) fail(error)
+}

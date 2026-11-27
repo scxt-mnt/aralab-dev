@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { sb } from './supabase'
+import { loadNudgePref, saveNudgePref } from './seenPing'
 import { color } from './lib'
 import { checkPhoto, uploadAvatar, uploadBlob } from './avatar'
 import PhotoCropper from './PhotoCropper'
@@ -12,17 +13,18 @@ import { BIO_MAX, PROGRAM_REQUIRED, normProgram, normBio } from './programs'
 import { AstraBadge } from './AstraBadge'
 import Icon from './Icons'
 import CopyButton from './CopyButton'
+import { InstallButton } from './InstallApp'
 import { fetchFeed, fetchStats, fetchContributions } from './feedApi'
 import PostCard from './PostCard'
 import FollowBar from './Follow'
 import StatsView, { ContributionsView } from './StatsView'
 
 // Profile panel. viewId === own id: editable. Otherwise: that student's public profile (stats only if they allow it).
-export default function Profile({ viewId, user, avatar, admin, profile, items, theme, setTheme, onSaved, onClose, toast, onOpenProfile, onOpenReviewer = () => {} }) {
+export default function Profile({ viewId, user, avatar, admin, profile, items, theme, setTheme, onSaved, onClose, toast, onOpenProfile, onOpenReviewer = () => {}, onMessage = null }) {
   const unis = useUniversities(), fo = useProfileOptions()
   const mine = viewId === user.id
   const [other, setOther] = useState(null), [stats, setStats] = useState(undefined), [contrib, setContrib] = useState(undefined), [posts, setPosts] = useState(null), [more, setMore] = useState(false)
-  const [name, setName] = useState(profile.display_name || ''), [goal, setGoal] = useState(profile.weekly_goal || 5), [showStats, setShowStats] = useState(profile.show_stats !== false), [showContrib, setShowContrib] = useState(profile.show_contributions !== false), [emailMs, setEmailMs] = useState(true), [school, setSchool] = useState(profile.school || '')
+  const [name, setName] = useState(profile.display_name || ''), [goal, setGoal] = useState(profile.weekly_goal || 5), [showStats, setShowStats] = useState(profile.show_stats !== false), [showContrib, setShowContrib] = useState(profile.show_contributions !== false), [emailMs, setEmailMs] = useState(true), [emailNudge, setEmailNudge] = useState(true), [school, setSchool] = useState(profile.school || '')
   const [program, setProgram] = useState(profile.program || ''), [institute, setInstitute] = useState(profile.institute || ''), [bio, setBio] = useState(profile.bio || '')
   const [photo, setPhoto] = useState(null), [preview, setPreview] = useState(avatar || ''), [saving, setSaving] = useState(false), [log, setLog] = useState([]), pick = useRef()
 
@@ -54,6 +56,7 @@ export default function Profile({ viewId, user, avatar, admin, profile, items, t
   const recent = (() => { const seen = new Set(), out = []; for (const r of log) { if (seen.has(r.reviewer_id)) continue; seen.add(r.reviewer_id); const it = items.find(i => i.id === r.reviewer_id); if (it) out.push({ ...it, at: r.at }); if (out.length === 5) break } return out })()
 
   useEffect(() => { if (viewId === user.id) sb.from('profiles').select('email_milestones').eq('user_id', user.id).maybeSingle().then(({ data }) => { if (data && data.email_milestones === false) setEmailMs(false) }) }, [viewId, user.id])
+  useEffect(() => { if (viewId === user.id) loadNudgePref(user.id).then(setEmailNudge) }, [viewId, user.id])   // v96
   const save = async () => {
     if (normSchool(school) && !isUniversity(school)) return toast(PICK_UNI)
     if (normProgram(program).length < 2) return toast(PROGRAM_REQUIRED)
@@ -64,6 +67,7 @@ export default function Profile({ viewId, user, avatar, admin, profile, items, t
     setSaving(false)
     if (error) return toast(/program|institute|bio|schema cache/i.test(error.message) ? 'The database is out of date. Ask the admin to re-run supabase-setup.sql.' : error.message)
     await sb.from('profiles').update({ email_milestones: emailMs }).eq('user_id', user.id)   // v48 column: ignored until the v48 SQL is run
+    await saveNudgePref(user.id, emailNudge).catch(() => {})   // v96 table: ignored until the v96 SQL is run
     onSaved(row); toast('Profile saved.'); setShowSettings(false)
   }
   const [fc, setFc] = useState(null), [hid, setHid] = useState(() => new Set()), [delOpen, setDelOpen] = useState(false), [delText, setDelText] = useState(''), [delBusy, setDelBusy] = useState(false)
@@ -118,7 +122,7 @@ export default function Profile({ viewId, user, avatar, admin, profile, items, t
           {([(mine ? school : person?.school), (mine ? program : person?.program)].filter(Boolean).join(' · ')) && <p className="pf-meta">{[(mine ? school : person?.school), (mine ? program : person?.program)].filter(Boolean).join(' · ')}</p>}
           <ActiveLabel id={viewId} />
           {(mine ? normBio(bio) : person?.bio) && <p className="pf-bio" data-testid="bio">{mine ? normBio(bio) : person.bio}</p>}
-          <FollowBar me={user.id} viewId={viewId} toast={toast} extra={<><span><b>{work.length}</b> Reviewers</span><span><b>{posts ? `${posts.length}${more ? '+' : ''}` : '–'}</b> Posts</span></>} />
+          <FollowBar me={user.id} viewId={viewId} toast={toast} onMessage={onMessage ? () => onMessage(viewId) : null} extra={<><span><b>{work.length}</b> Reviewers</span><span><b>{posts ? `${posts.length}${more ? '+' : ''}` : '–'}</b> Posts</span></>} />
           <h4 className="pf-h">{mine ? 'My work' : 'Work'}</h4>
           {work.length === 0 && <p className="mute pf-empty">{mine ? 'Reviewers you make or upload show up here.' : 'No reviewers shared yet.'}</p>}
           <div className="pf-grid">{work.map(i => (
@@ -180,11 +184,13 @@ export default function Profile({ viewId, user, avatar, admin, profile, items, t
               </section>
               <section className="pfs-card"><h4>Notifications &amp; look</h4>
                 <label className="pfs-sw"><span>Email me when my reviewers reach 10, 25, 50… visitors</span><input type="checkbox" role="switch" checked={emailMs} onChange={e => setEmailMs(e.target.checked)} /><i aria-hidden="true" /></label>
+                <label className="pfs-sw"><span>Email me a reminder when I have been away for a few days</span><input type="checkbox" role="switch" checked={emailNudge} onChange={e => setEmailNudge(e.target.checked)} /><i aria-hidden="true" /></label>
                 <label className="pfs-sw"><span>Dark mode</span><input type="checkbox" role="switch" checked={theme === 'dark'} onChange={e => setTheme(e.target.checked ? 'dark' : 'light')} /><i aria-hidden="true" /></label>
               </section>
               <section className="pfs-card"><h4>Account</h4>
                 {sid && <p className="pfs-row"><span>Student ID</span><b>{sid}</b><CopyButton value={sid} label="Student ID" toast={toast} /></p>}
                 <p className="pfs-row"><span>Email</span><b>{user.email}</b></p>
+                <InstallButton toast={toast} />
                 <button type="button" className="btn" onClick={() => sb.auth.signOut()}><Icon name="logout" size={16} /> Sign out</button>
                 <div className="pf-danger">
                   <b>Delete account</b>
