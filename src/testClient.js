@@ -54,11 +54,11 @@ const chatConvs = [
   // v97: Juan does not follow you back, so his message waits in Requests (Accept / Decline)
   { id: 'c3', user_a: ME, user_b: 'u3', created_at: ago(30), last_at: ago(28), last_text: 'Hi! Can we study together?', last_sender: 'u3', status: 'request', requester: 'u3' },
 ]
-const chatMsg = (id, conversation_id, sender_id, recipient_id, body, min, read, reviewer_id = null, extra = {}) => ({ id, conversation_id, sender_id, recipient_id, body, reviewer_id, created_at: ago(min), read_at: read ? ago(min - 1) : null, deleted_at: null, ...extra })
+const chatMsg = (id, conversation_id, sender_id, recipient_id, body, min, read, reviewer_id = null, extra = {}) => ({ id, conversation_id, sender_id, recipient_id, body, reviewer_id, created_at: ago(min), delivered_at: sender_id === ME ? ago(Math.max(0, min - 0.5)) : null, read_at: read ? ago(min - 1) : null, deleted_at: null, ...extra })
 const chatMsgs = [
   chatMsg('m1', 'c1', 'u2', ME, 'Hey! Are you studying Principles of Teaching tonight?', 52, true),
   chatMsg('m2', 'c1', ME, 'u2', 'Yes! Just finished my reviewer.', 49, true),
-  chatMsg('m3', 'c1', 'u2', ME, 'Here is the one I used', 44, true, 'rv1', { reply_to: 'm2', reply_preview: 'Yes! Just finished my reviewer.', reply_sender: ME }),
+  chatMsg('m3', 'c1', 'u2', ME, 'Here is the one I used', 44, false, 'rv1', { reply_to: 'm2', reply_preview: 'Yes! Just finished my reviewer.', reply_sender: ME }),
   chatMsg('m4', 'c2', 'u4', ME, 'Hi! Can I borrow your Research Methods cheat sheet?', 14, false),
   chatMsg('m5', 'c2', 'u4', ME, 'Please 🙏', 12, false),
   chatMsg('m6', 'c3', 'u3', ME, 'Hi! Can we study together?', 28, false),
@@ -83,17 +83,19 @@ const seedTables = () => ({
 
 export function createTestClient() {
   const tables = seedTables(), listeners = []
+  const channels = new Map()   // v98: broadcast rooms ("chat-typing-…") for the typing indicator in test mode
   const T = n => (tables[n] ||= [])
-  const emit = (table, eventType, nw) => listeners.filter(l => l.table === table && (l.event === '*' || l.event === eventType)).forEach(l => l.cb({ eventType, new: nw, table }))
+  const emit = (table, eventType, nw, old = null) => listeners.filter(l => l.table === table && (l.event === '*' || l.event === eventType)).forEach(l => l.cb({ eventType, new: nw, old, table }))
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
   // chat: keep the inbox row fresh (the SQL trigger does this live) and let the sample classmate read and answer
   const chatHook = row => {
     const c = T('conversations').find(x => x.id === row.conversation_id)
-    if (c) Object.assign(c, { last_at: row.created_at, last_sender: row.sender_id, last_text: String(row.body || '').trim() ? row.body.slice(0, 80) : 'Shared a reviewer' })
+    if (c) Object.assign(c, { last_at: row.created_at, last_sender: row.sender_id, last_text: String(row.body || '').trim() ? row.body.slice(0, 80) : 'Shared a reviewer', hidden_a_at: null, hidden_b_at: null })
     if (row.sender_id !== ME) return
     if (c && c.status && c.status !== 'accepted') return      // v97: nobody answers a message request until it is accepted
     const replies = ['Got it, thanks! 👍', 'Sure! Let me check it later tonight.', 'Nice, this helps a lot.', 'Haha okay, see you tomorrow!']
-    setTimeout(() => { const mine = T('messages').find(m => m.id === row.id); if (mine && !mine.read_at) { mine.read_at = new Date().toISOString(); emit('messages', 'UPDATE', { ...mine }) } }, 900)
+    setTimeout(() => { const mine = T('messages').find(m => m.id === row.id); if (mine && !mine.delivered_at) { mine.delivered_at = new Date().toISOString(); emit('messages', 'UPDATE', { ...mine }) } }, 550)
+    setTimeout(() => { const mine = T('messages').find(m => m.id === row.id); if (mine && !mine.read_at) { mine.read_at = new Date().toISOString(); emit('messages', 'UPDATE', { ...mine }) } }, 1500)
     setTimeout(() => {
       const reply = { id: uuid(), conversation_id: row.conversation_id, sender_id: row.recipient_id, recipient_id: ME, body: replies[Math.floor(Math.random() * replies.length)], reviewer_id: null, created_at: new Date().toISOString(), read_at: null, deleted_at: null }
       T('messages').push(reply); chatHook(reply); emit('messages', 'INSERT', { ...reply })

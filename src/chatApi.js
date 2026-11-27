@@ -19,7 +19,37 @@ export function startInbox(me) {
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `recipient_id=eq.${me}` }, p => {
       if (p.new?.recipient_id === me) fire({ type: 'message', message: p.new })
     }).subscribe()
+  markAllDelivered()          // v98: anything that arrived while we were away is now on this device
   return () => sb.removeChannel(ch)
+}
+
+// v98: "Delivered" = the other student's app has the message, but they have not opened the chat ("Seen" comes later).
+// These are background niceties, so they never show an error: before the v98 SQL is run they just do nothing.
+export async function markDelivered(conv) {
+  if (!conv) return
+  try { await sb.rpc('chat_mark_delivered', { _conv: conv }) } catch { /* older database */ }
+}
+export async function markAllDelivered() {
+  try { await sb.rpc('chat_mark_delivered_all') } catch { /* older database */ }
+}
+
+// v98: "typing…" over a Realtime broadcast channel. Nothing is written to the database and it disappears by itself.
+// name is the room ("chat-typing-<conversation>" or "blind-typing-<session>"); your own events are ignored.
+export function typingChannel(name, me, onTyping) {
+  const ch = sb.channel(name, { config: { broadcast: { self: false } } })
+  ch.on('broadcast', { event: 'typing' }, p => {
+    if (p.payload?.user_id && p.payload.user_id !== me) onTyping(Number(p.payload.at) || Date.now())
+  }).subscribe()
+  let last = 0
+  return {
+    send() {
+      const now = Date.now()
+      if (now - last < 2200) return                 // at most one event every 2.2 s while they keep typing
+      last = now
+      try { const r = ch.send({ type: 'broadcast', event: 'typing', payload: { user_id: me, at: now } }); if (r && r.catch) r.catch(() => {}) } catch { /* not connected yet */ }
+    },
+    stop() { try { sb.removeChannel(ch) } catch { /* already closed */ } },
+  }
 }
 
 // only while a conversation is open: the other person read my messages, or somebody deleted one.
@@ -49,7 +79,7 @@ async function unreadCounts(me) {
 export async function listConversations(me) {
   const { data, error } = await sb.from('conversations').select('*').or(`user_a.eq.${me},user_b.eq.${me}`).order('last_at', { ascending: false }).limit(80)
   if (error) fail(error)
-  const rows = (data || []).filter(c => c.user_a === me || c.user_b === me)
+  const rows = (data || []).filter(c => (c.user_a === me || c.user_b === me) && !(c.user_a === me ? c.hidden_a_at : c.hidden_b_at))   // v98: deleted chats stay hidden until a new message
   if (!rows.length) return []
   const ids = rows.map(c => otherId(c, me))
   const [{ data: people }, unread, blocked] = await Promise.all([
@@ -104,6 +134,12 @@ export async function getConversation(id) {
 }
 export async function acceptRequest(id) { const { error } = await sb.rpc('chat_accept', { _conv: id }); if (error) fail(error) }
 export async function declineRequest(id) { const { error } = await sb.rpc('chat_decline', { _conv: id }); if (error) fail(error) }
+
+// v98: "Delete chat" hides it for me only (the other student keeps theirs). A new message brings it back.
+export async function deleteConversation(conv) {
+  const { error } = await sb.rpc('chat_delete_conversation', { _conv: conv })
+  if (error) fail(error)
+}
 
 export async function sendMessage({ conv, me, to, body, reviewerId, reply }) {
   const row = { conversation_id: conv, sender_id: me, recipient_id: to, body, reviewer_id: reviewerId || null }

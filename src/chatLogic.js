@@ -89,6 +89,15 @@ export function seenId(msgs, me) {
   return null
 }
 
+// v98: "Delivered" goes under my newest message when the other app has it but the chat was not opened yet
+export function deliveredId(msgs, me) {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    if (m.sender_id === me && !m.deleted_at) return (m.delivered_at && !m.read_at) ? m.id : null
+  }
+  return null
+}
+
 export const badgeText = n => (n > 99 ? '99+' : String(n))
 
 // ---- v98: replies + reactions (hold a message, like Messenger) ----

@@ -6,9 +6,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import Avatar from './UserAvatar'
 import Icon from './Icons'
 import { Sheet, ReportSheet } from './ChatParts'
-import { findPeer, cancelFind, currentBlind, blindSession, loadBlind, sendBlind, endBlind, revealBlind, blindPeer, blockBlind, reportBlind, reactBlind, blindReactions } from './blindApi'
-import { getPerson } from './chatApi'
-import { POLL_MS, FIND_TIMEOUT_MS, MAX_BLIND_LEN, aliasHue, aliasInitial, blindChips, mergeBlind, lastStamp, revealState } from './blindLogic'
+import { currentBlind, blindSession, loadBlind, sendBlind, endBlind, revealBlind, blindPeer, blockBlind, reportBlind, reactBlind, blindReactions } from './blindApi'
+import { getPerson, typingChannel } from './chatApi'
+import { startBlindSearch, cancelBlindSearch, clearBlindSearch, getBlindSearch, subscribeBlind } from './blindSearch'
+import { POLL_MS, MAX_BLIND_LEN, aliasHue, aliasInitial, blindChips, mergeBlind, lastStamp, revealState } from './blindLogic'
 import { REACTIONS, clean, groupByDay, replyPreview } from './chatLogic'
 
 const coarse = () => { try { return window.matchMedia('(pointer: coarse)').matches } catch { return false } }
@@ -17,21 +18,22 @@ function AliasAvatar({ alias, size = 42 }) {
   return <span className="bl-av" aria-hidden="true" style={{ width: size, height: size, fontSize: Math.round(size * 0.44), background: `hsl(${aliasHue(alias)} 62% 46%)` }}>{aliasInitial(alias)}</span>
 }
 
-function BlindBubble({ m, acts, open, chips, peerName, onHold, onToggle, onReact, onReply, onReport }) {
+function BlindBubble({ m, acts, open, chips, peerName, onHold, onToggle, onReact, onReply, onCopy, onJump, onReport }) {
   const hold = useRef(null), held = useRef(false)
   useEffect(() => () => clearTimeout(hold.current), [])
-  const startHold = () => { held.current = false; clearTimeout(hold.current); hold.current = setTimeout(() => { held.current = true; onHold() }, 420) }
+  const startHold = () => { held.current = false; clearTimeout(hold.current); hold.current = setTimeout(() => { held.current = true; try { navigator.vibrate?.(10) } catch { /* phones only */ } onHold() }, 380) }
   const endHold = () => clearTimeout(hold.current)
   const time = new Date(m.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   return (
-    <div className={`ch-b ${m.mine ? 'mine' : 'theirs'}`} id={`bmsg-${m.id}`}>
+    <div className={`ch-b ${m.mine ? 'mine' : 'theirs'}${acts ? ' picked' : ''}`} id={`bmsg-${m.id}`}>
       {acts && (
         <div className="ch-acts" role="group" aria-label="Message actions">
           <div className="ch-acts-bar">
-            {REACTIONS.map(e => <button key={e} type="button" className={chips.some(c => c.emoji === e && c.mine) ? 'on' : ''} onClick={() => onReact(e)} aria-label={`React with ${e}`}>{e}</button>)}
+            {REACTIONS.map(e => <button key={e} type="button" className={chips.some(c => c.emoji === e && c.mine) ? 'on' : ''} aria-pressed={chips.some(c => c.emoji === e && c.mine)} onClick={() => onReact(e)} aria-label={`React with ${e}`}>{e}</button>)}
           </div>
           <div className="ch-acts-row">
             <button type="button" onClick={onReply}><Icon name="reply" size={15} /> Reply</button>
+            <button type="button" onClick={onCopy}><Icon name="copy" size={15} /> Copy</button>
             {!m.mine && <button type="button" className="dng" onClick={onReport}><Icon name="flag" size={15} /> Report</button>}
           </div>
         </div>
@@ -42,16 +44,16 @@ function BlindBubble({ m, acts, open, chips, peerName, onHold, onToggle, onReact
         onContextMenu={e => { e.preventDefault(); onHold() }}
         onClick={e => { e.stopPropagation(); if (held.current) { held.current = false; return } onToggle() }}>
         {m.reply_to && (
-          <span className="ch-quote">
+          <button type="button" className="ch-quote" onClick={e => { e.stopPropagation(); onJump(m.reply_to) }}>
             <b>{m.reply_mine ? 'You' : peerName}</b>
             <span>{m.reply_preview || 'Message'}</span>
-          </span>
+          </button>
         )}
         <p>{m.body}</p>
       </div>
       {chips.length > 0 && (
         <div className="ch-chips">
-          {chips.map(c => <button key={c.emoji} type="button" className={c.mine ? 'on' : ''} onClick={() => onReact(c.emoji)} aria-label={`${c.emoji}${c.count > 1 ? `, ${c.count}` : ''}`}>{c.emoji}{c.count > 1 && <b>{c.count}</b>}</button>)}
+          {chips.map(c => <button key={c.emoji} type="button" className={c.mine ? 'on' : ''} aria-pressed={c.mine} onClick={() => onReact(c.emoji)} aria-label={`${c.emoji}${c.count > 1 ? `, ${c.count}` : ''}`}>{c.emoji}{c.count > 1 && <b>{c.count}</b>}</button>)}
         </div>
       )}
       {open && <small className="ch-meta">{time}</small>}
@@ -62,37 +64,51 @@ function BlindBubble({ m, acts, open, chips, peerName, onHold, onToggle, onReact
 
 export default function BlindChat({ me, active, head, toast, onOpenProfile, onMessage }) {
   const [err, setErr] = useState('')
-  const [phase, setPhase] = useState('home')                        // home | searching | timeout
+  const [search, setSearch] = useState(() => getBlindSearch())   // v98: the search runs in blindSearch.js, even when this screen is not visible
   const [session, setSession] = useState(null), [open, setOpen] = useState(true), [msgs, setMsgs] = useState([]), [peer, setPeer] = useState(null)
   const [text, setText] = useState(''), [busy, setBusy] = useState(false), [sel, setSel] = useState(null), [acts, setActs] = useState(null), [replyTo, setReplyTo] = useState(null)
   const [reacts, setReacts] = useState([]), [menu, setMenu] = useState(false), [report, setReport] = useState(null)
-  const lastRef = useRef(null), end = useRef(null), ta = useRef(null)
+  const [typing, setTyping] = useState(0)   // v98: the other side is writing
+  const lastRef = useRef(null), end = useRef(null), ta = useRef(null), typingRef = useRef(null), typingT = useRef(null)
   lastRef.current = lastStamp(msgs)
+  const peerTyping = typing > 0 && Date.now() - typing < 3500
 
   // a chat that is still going (after a refresh). v98: no identifier to load or save any more.
   useEffect(() => {
     let live = true
-    currentBlind().then(s => { if (live && s && !s.ended) { setSession(s); setOpen(true) } }).catch(e => { if (live) setErr(e.message) })
+    currentBlind().then(s => {
+      if (!live) return
+      if (s && !s.ended) { setSession(s); setOpen(true); clearBlindSearch() }   // a match that finished while this screen was closed
+    }).catch(e => { if (live) setErr(e.message) })
     return () => { live = false }
   }, [me])
 
-  // looking for a peer: ask again every few seconds, give up after a minute; leaving the screen leaves the queue
+  // v98: follow the module-level search; a match opens the chat even if it arrived while the student was on another page
   useEffect(() => {
-    if (phase !== 'searching' || !active) return
-    let live = true, matched = false, timer = null
-    const t0 = Date.now()
-    const tick = async () => {
-      try {
-        const s = await findPeer()
-        if (!live) return
-        if (s) { matched = true; setSession(s); setMsgs([]); setReacts([]); setPeer(null); setOpen(true); setPhase('home'); return }
-        if (Date.now() - t0 > FIND_TIMEOUT_MS) { setPhase('timeout'); return }
-      } catch (e) { if (live) { toast(e.message); setPhase('home') } return }
-      timer = setTimeout(tick, POLL_MS)
+    const adopt = s => {
+      setSearch(s)
+      if (s.status === 'matched' && s.session) { setSession(prev => (prev?.id === s.session.id ? { ...prev, ...s.session } : s.session)); setOpen(true) }
     }
-    tick()
-    return () => { live = false; clearTimeout(timer); if (!matched) cancelFind() }
-  }, [phase, active, toast])
+    adopt(getBlindSearch())
+    return subscribeBlind(adopt)
+  }, [])
+
+  // a different buddy: start with a clean message list and composer
+  useEffect(() => {
+    setMsgs([]); setReacts([]); setPeer(null); setText(''); setSel(null); setActs(null); setReplyTo(null)
+  }, [session?.id])
+
+  // v98: "typing…" in the anonymous chat too (a broadcast keyed by the session id; no identities involved)
+  useEffect(() => {
+    if (!session?.id || session.ended) { setTyping(0); return }
+    const c = typingChannel('blind-typing-' + session.id, me, () => {
+      setTyping(Date.now())
+      clearTimeout(typingT.current)
+      typingT.current = setTimeout(() => setTyping(0), 3500)
+    })
+    typingRef.current = c
+    return () => { clearTimeout(typingT.current); typingRef.current = null; c.stop(); setTyping(0) }
+  }, [session?.id, session?.ended, me])
 
   // chatting: pull new messages every few seconds (and the session itself, for "ended" and "wants to reveal") while the screen is visible
   useEffect(() => {
@@ -142,13 +158,13 @@ export default function BlindChat({ me, active, head, toast, onOpenProfile, onMe
   useEffect(() => { const t = ta.current; if (!t) return; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 130) + 'px' }, [text])
   const groups = useMemo(() => groupByDay(msgs), [msgs])
 
-  const find = () => { setErr(''); setPhase('searching') }
-  const stop = () => { setPhase('home') }
+  const find = () => { setErr(''); clearBlindSearch(); startBlindSearch() }
+  const stop = () => { cancelBlindSearch() }
   const leave = () => { setSession(null); setMsgs([]); setReacts([]); setPeer(null); setText(''); setSel(null); setActs(null); setReplyTo(null) }
   const skip = async () => {
     setMenu(false)
     try { if (session && !session.ended) await endBlind(session.id) } catch (e) { toast(e.message); return }
-    leave(); setPhase('searching')
+    leave(); clearBlindSearch(); startBlindSearch()
   }
   const endChat = async () => {
     setMenu(false)
@@ -185,23 +201,42 @@ export default function BlindChat({ me, active, head, toast, onOpenProfile, onMe
     try { await reactBlind(m.id, emoji) } catch (e) { toast(e.message) }
   }
   const startReply = m => { setActs(null); setSel(null); setReplyTo(m); setTimeout(() => ta.current?.focus({ preventScroll: true }), 30) }
+  const copyMsg = async m => {
+    setActs(null)
+    try { await navigator.clipboard.writeText(m.body || ''); toast('Copied.') } catch { toast('Could not copy this message.') }
+  }
+  // tap a quoted message to jump to it, like Messenger
+  const jump = id => {
+    setActs(null); setSel(null)
+    const el = document.getElementById('bmsg-' + id)
+    if (!el) return toast('That message is further up.')
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el.classList.add('ch-hit'); setTimeout(() => el.classList.remove('ch-hit'), 1400)
+  }
 
   const rs = revealState(session)
   const home = (
     <div className="bl-home">
       {err ? <div className="bl-card"><p className="ch-err" role="alert">{err}</p></div>
-        : phase === 'searching' ? (
+        : search.status === 'searching' ? (
           <div className="bl-card bl-center" role="status">
             <span className="bl-pulse" aria-hidden="true"><Icon name="search" size={26} /></span>
             <b>Looking for a buddy…</b>
-            <small>This usually takes a few seconds when others are online.</small>
-            <button type="button" className="btn" onClick={stop}>Cancel</button>
+            <small>You can switch pages while you wait. We will tell you the moment someone is found.</small>
+            <button type="button" className="btn" onClick={stop}>Cancel search</button>
           </div>
-        ) : phase === 'timeout' ? (
+        ) : search.status === 'timeout' ? (
           <div className="bl-card bl-center">
             <Icon name="ghost" size={30} />
             <b>No one is around right now</b>
             <small>Try again in a little while. It works best when more students are online.</small>
+            <button type="button" className="btn pri" onClick={find}>Try again</button>
+          </div>
+        ) : search.status === 'error' ? (
+          <div className="bl-card bl-center">
+            <Icon name="alert" size={30} />
+            <b>Could not search right now</b>
+            <small>{search.error || 'Check your connection and try again.'}</small>
             <button type="button" className="btn pri" onClick={find}>Try again</button>
           </div>
         ) : (
@@ -212,7 +247,7 @@ export default function BlindChat({ me, active, head, toast, onOpenProfile, onMe
             {session && !open && <button type="button" className="btn pri" onClick={() => setOpen(true)}>Back to your chat with {session.peer_alias}</button>}
             {(!session || session.ended) && <button type="button" className="bl-find" onClick={() => { if (session) leave(); find() }}>Find a buddy</button>}
             <ul className="bl-tips">
-              <li>Anyone can be matched with anyone — no forms to fill in.</li>
+              <li>Anyone can be matched with anyone — no forms or gender filters.</li>
               <li>Be kind. Never share your address, passwords or money details.</li>
               <li>You can skip, block or report anyone at any time.</li>
             </ul>
@@ -230,7 +265,7 @@ export default function BlindChat({ me, active, head, toast, onOpenProfile, onMe
             <button type="button" className="ch-back" onClick={() => setOpen(false)} aria-label="Back"><Icon name="back" size={20} /></button>
             <div className="ch-who bl-who">
               {rs === 'done' && peer ? <Avatar person={peer} size={42} /> : <AliasAvatar alias={session.peer_alias} />}
-              <span><b>{rs === 'done' && peer ? peer.display_name : session.peer_alias}</b><small>{rs === 'done' ? 'Revealed' : 'Anonymous'}</small></span>
+              <span><b>{rs === 'done' && peer ? peer.display_name : session.peer_alias}</b><small>{peerTyping ? <span className="ch-typing-lbl">typing<i /><i /><i /></span> : rs === 'done' ? 'Revealed' : 'Anonymous'}</small></span>
             </div>
             <button type="button" className="ch-back" onClick={() => setMenu(true)} aria-label="Chat options" aria-haspopup="dialog"><Icon name="more" size={20} /></button>
           </header>
@@ -254,11 +289,12 @@ export default function BlindChat({ me, active, head, toast, onOpenProfile, onMe
                   <BlindBubble key={m.id} m={m} open={sel === m.id} acts={acts === m.id} chips={blindChips(reacts, m.id)} peerName={session.peer_alias}
                     onHold={() => { setSel(m.id); setActs(m.id) }}
                     onToggle={() => { setActs(null); setSel(s => (s === m.id ? null : m.id)) }}
-                    onReact={e => react(m, e)} onReply={() => startReply(m)}
+                    onReact={e => react(m, e)} onReply={() => startReply(m)} onCopy={() => copyMsg(m)} onJump={jump}
                     onReport={() => { setSel(null); setActs(null); setReport(m) }} />
                 ))}
               </div>
             ))}
+            {peerTyping && <div className="ch-typing" aria-label={`${session.peer_alias} is typing`}><i /><i /><i /></div>}
             <div ref={end} />
           </div>
           {session.ended
@@ -273,7 +309,7 @@ export default function BlindChat({ me, active, head, toast, onOpenProfile, onMe
                 )}
                 <footer className="ch-compose">
                   <textarea ref={ta} rows={1} value={text} maxLength={MAX_BLIND_LEN} placeholder={replyTo ? `Reply to ${replyTo.mine ? 'yourself' : session.peer_alias}…` : 'Message…'} aria-label="Message"
-                    onChange={e => setText(e.target.value)}
+                    onChange={e => { setText(e.target.value); if (e.target.value.trim()) typingRef.current?.send() }}
                     onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !coarse()) { e.preventDefault(); send() } }} />
                   <button type="button" className="ch-send" onClick={send} disabled={busy || !clean(text)} aria-label="Send"><Icon name="send" size={20} /></button>
                 </footer>

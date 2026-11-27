@@ -2448,3 +2448,93 @@ body.chat-open .sd{display:none}
 .av-wrap>.av,.av-wrap>.av-btn>.av{display:block}
 .av-wrap>div.av,.av-wrap>.av-btn>div.av{display:grid;place-items:center}
 .av-wrap>.online-dot{right:0;bottom:0;max-width:none;min-width:0;z-index:1}
+
+/* ===== v98: "Active 5 mins ago", reactions + replies, Find a buddy, background search toast ===== */
+.active-ago{display:inline-flex;align-items:center;gap:5px;color:var(--mute);font-size:12px;font-weight:600}
+.active-ago .online-dot.inline{background:#a9b0c4;box-shadow:none}
+
+/* holding a message (Messenger-style): the action bar floats over the bubble, aligned to its side */
+.ch-b{gap:2px}
+.ch-b>.ch-acts{display:flex;flex-direction:column;gap:2px;width:min(100%,360px);margin:2px 0 7px;padding:7px;border:1px solid var(--line);border-radius:18px;background:var(--card);box-shadow:0 12px 30px -14px rgba(20,25,50,.45);animation:ch-acts-in .14s ease-out;position:relative;z-index:2}
+.ch-b.mine>.ch-acts{align-self:flex-end}
+.ch-b.theirs>.ch-acts{align-self:flex-start}
+.ch-b>.ch-acts:after{content:"";position:absolute;bottom:-6px;width:11px;height:11px;background:var(--card);border-right:1px solid var(--line);border-bottom:1px solid var(--line);transform:rotate(45deg)}
+.ch-b.mine>.ch-acts:after{right:20px}
+.ch-b.theirs>.ch-acts:after{left:20px}
+.ch-acts-bar{display:flex;gap:1px;justify-content:space-between;background:var(--soft);border-radius:999px;padding:2px}
+.ch-acts-bar button{flex:1;min-width:0;border:0;background:transparent;font-size:21px;line-height:1;min-height:38px;border-radius:50%;cursor:pointer;display:grid;place-items:center;transition:transform .13s var(--ease,ease),background .15s}
+.ch-acts-bar button:hover,.ch-acts-bar button:focus-visible{background:var(--card);transform:scale(1.14);outline:none}
+.ch-acts-bar button.on{background:var(--card);box-shadow:inset 0 0 0 2px var(--acc)}
+.ch-acts-bar button:active{transform:scale(.96)}
+.ch-acts-row{display:flex;gap:2px;flex-wrap:wrap;padding:2px 0 0}
+.ch-acts-row button{flex:1 1 0;min-width:72px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:0;background:transparent;color:var(--ink);font:inherit;font-size:13.5px;font-weight:700;min-height:36px;border-radius:10px;cursor:pointer;padding:0 8px}
+.ch-acts-row button:hover{background:var(--soft)}
+.ch-acts-row button.dng{color:#d6406a}
+.ch-acts-row button.dng:hover{background:color-mix(in srgb,#d6406a 10%,transparent)}
+@keyframes ch-acts-in{from{opacity:0;transform:translateY(5px) scale(.98)}}
+.ch-b.picked .ch-bub{box-shadow:0 0 0 2px color-mix(in srgb,var(--acc) 35%,transparent)}
+.ch-bub{transition:box-shadow .16s ease}
+.ch-b{animation:ch-b-in .18s ease-out}
+@keyframes ch-b-in{from{opacity:0;transform:translateY(6px)}}
+.ch-chips{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:-5px 6px 1px;position:relative;z-index:1}
+.ch-b.mine .ch-chips{justify-content:flex-end}
+.ch-chips button{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:1px 7px;min-height:26px;font-size:14.5px;line-height:1.3;cursor:pointer;color:var(--ink);box-shadow:0 2px 6px rgba(20,25,50,.10);transition:transform .12s,border-color .15s}
+.ch-chips button:hover{transform:translateY(-1px)}
+.ch-chips button.on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 13%,var(--card))}
+.ch-chips button b{font-size:10.5px;font-weight:800;color:var(--mute);margin-left:1px}
+
+/* the quoted message inside a bubble and the "replying to" bar above the composer */
+.ch-quote{display:flex;flex-direction:column;gap:1px;width:100%;text-align:left;border:0;border-left:3px solid currentColor;border-radius:7px;padding:4px 8px;margin:0 0 6px;background:rgba(0,0,0,.13);color:inherit;font:inherit;cursor:pointer;opacity:.96}
+.ch-b.theirs .ch-quote{background:var(--soft);border-left-color:var(--acc)}
+.ch-quote b{font-size:11.5px;font-weight:800;line-height:1.3;opacity:.95}
+.ch-quote span{font-size:12.5px;line-height:1.35;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch-quote:active{opacity:.8}
+.ch-compose-wrap{display:flex;flex-direction:column;background:var(--bg)}
+.ch-reply-bar{display:flex;align-items:center;gap:8px;margin:0 12px;padding:6px 8px 6px 10px;border-left:3px solid var(--acc);border-radius:0 10px 10px 0;background:var(--soft);animation:ch-acts-in .14s ease-out}
+.ch-reply-bar>div{display:flex;flex-direction:column;min-width:0;flex:1;gap:1px}
+.ch-reply-bar b{font-size:11.5px;font-weight:800;color:var(--acc-strong,var(--acc))}
+.ch-reply-bar span{font-size:13px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch-ic.sm{width:32px;height:32px;background:transparent;border:0;color:var(--mute)}
+.ch-ic.sm:hover{background:var(--card)}
+.ch-b.ch-hit .ch-bub{animation:ch-hit 1.4s ease}
+@keyframes ch-hit{0%,100%{box-shadow:none}18%,55%{box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 55%,transparent)}}
+@media (pointer:coarse){.ch-bub{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}}
+
+/* "typing…": three dots in the header and a small animated bubble in the thread */
+.ch-typing{display:inline-flex;align-items:center;gap:4px;align-self:flex-start;background:var(--card);border:1px solid var(--line);border-radius:18px;border-bottom-left-radius:6px;padding:11px 14px;margin:4px 0 2px;animation:ch-b-in .18s ease-out}
+.ch-typing i,.ch-typing-lbl i{width:6px;height:6px;border-radius:50%;background:var(--mute);display:inline-block;animation:ch-type 1.05s infinite ease-in-out}
+.ch-typing i:nth-child(2),.ch-typing-lbl i:nth-child(2){animation-delay:.14s}
+.ch-typing i:nth-child(3),.ch-typing-lbl i:nth-child(3){animation-delay:.28s}
+@keyframes ch-type{0%,60%,100%{transform:translateY(0);opacity:.42}30%{transform:translateY(-4px);opacity:1}}
+.ch-typing-lbl{display:inline-flex;align-items:center;gap:3px}
+.ch-typing-lbl i{width:4px;height:4px;background:currentColor}
+
+/* "Find a buddy": a real tab and a prominent card, not a tiny hidden link */
+.ch-modes button.buddy{flex:1.35;gap:5px;color:var(--acc-strong,var(--acc));white-space:nowrap;font-size:13.5px}
+.ch-modes button.buddy.on{background:var(--acc);color:#fff;border-bottom-color:transparent;border-radius:10px 10px 0 0}
+.ch-buddy{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1px solid color-mix(in srgb,var(--acc) 32%,var(--line));border-radius:18px;padding:12px;margin:0 0 10px;background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 12%,var(--card)),var(--card));cursor:pointer;font:inherit;color:var(--ink);box-shadow:0 10px 22px -16px color-mix(in srgb,var(--acc) 70%,transparent);transition:transform .12s,border-color .15s}
+.ch-buddy:hover{border-color:var(--acc)}
+.ch-buddy:active{transform:scale(.99)}
+.ch-buddy-ic{flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--grad,var(--acc));color:#fff;box-shadow:0 6px 14px -6px color-mix(in srgb,var(--acc) 70%,transparent)}
+.ch-buddy-tx{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.ch-buddy-tx b{font-size:15.5px;font-weight:800}
+.ch-buddy-tx small{font-size:12.5px;color:var(--mute);line-height:1.35}
+.ch-buddy-go{flex:none;display:inline-flex;align-items:center;gap:1px;font-size:12.5px;font-weight:800;color:var(--acc-strong,var(--acc))}
+@media(max-width:380px){.ch-buddy-tx small{display:none}}
+
+/* background search: a notification that follows you to every page */
+.buddy-toast{position:fixed;z-index:46;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);width:min(430px,calc(100vw - 24px));display:flex;align-items:center;gap:10px;padding:11px 11px 11px 13px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);box-shadow:0 16px 38px rgba(20,25,50,.26);animation:buddy-in .24s ease-out}
+@keyframes buddy-in{from{opacity:0;transform:translate(-50%,-8px)}}
+.buddy-toast.matched{border-color:color-mix(in srgb,var(--acc) 45%,var(--line));background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 13%,var(--card)),var(--card))}
+.buddy-toast .spin{flex:none}
+.bt-ico{flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:var(--grad,var(--acc));color:#fff}
+.bt-ico.warn{background:var(--soft);color:var(--mute)}
+.bt-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.bt-body b{font-size:14px;font-weight:800;line-height:1.25}
+.bt-body small{font-size:12px;color:var(--mute);line-height:1.35}
+.bt-btn{flex:none;border:0;border-radius:999px;min-height:36px;padding:0 13px;background:var(--soft);color:var(--ink);font:inherit;font-size:12.5px;font-weight:800;cursor:pointer}
+.bt-btn.pri{background:var(--acc);color:#fff}
+.bt-x{flex:none;width:30px;height:30px;border:0;border-radius:50%;background:transparent;color:var(--mute);display:grid;place-items:center;cursor:pointer}
+.bt-x:hover{background:var(--soft);color:var(--ink)}
+@media(max-width:700px){.buddy-toast{top:calc(env(safe-area-inset-top) + 8px);width:calc(100vw - 16px)}}
+@media (prefers-reduced-motion:reduce){.ch-b,.ch-typing,.ch-b>.ch-acts,.ch-reply-bar,.buddy-toast{animation:none}.ch-typing i,.ch-typing-lbl i{animation:none}}

@@ -26,13 +26,15 @@ import Icon, { Logo } from './Icons'
 import SpeedDial from './SpeedDial'
 import { PresenceCtx, OnlineDot, usePresence } from './presence'
 import { takeShared } from './shareLink'
-import { startInbox, unreadTotal, onChatEvent, chatState } from './chatApi'
+import { startInbox, unreadTotal, onChatEvent, chatState, markDelivered } from './chatApi'
+import { getBlindSearch, subscribeBlind, cancelBlindSearch, clearBlindSearch, startBlindSearch } from './blindSearch'
 import { pingSeen } from './seenPing'
 import { badgeText } from './chatLogic'
 
 export default function App() {
   const [session, setSession] = useState(null), [ready, setReady] = useState(false)
   const [admin, setAdmin] = useState(false), [astraSchool, setAstraSchool] = useState(null), [astraMap, setAstraMap] = useState({}), [gq, setGq] = useState(''), [profileError, setProfileError] = useState(''), [retry, setRetry] = useState(0), [libJump, setLibJump] = useState(null), [openId, setOpenId] = useState(null), [items, setItems] = useState([]), [chatTo, setChatTo] = useState(null), [chatUnread, setChatUnread] = useState(0)
+  const [buddy, setBuddy] = useState(() => getBlindSearch()), [blindJump, setBlindJump] = useState(0)   // v98: "Find a buddy" keeps looking while you use the rest of the app
   const [texts, setTexts] = useState({}), [textsWanted, setTextsWanted] = useState(false)
   const [tab, rawSetTab] = useState('feed'), [msg, setMsg] = useState(''), [welcome, setWelcome] = useState(false), [welcomeStart, setWelcomeStart] = useState(0), [libLoading, setLibLoading] = useState(true)
   // Keep-alive tabs: a tab you already opened stays mounted (just hidden), so switching back is instant and keeps its scroll/search/open item.
@@ -161,9 +163,17 @@ export default function App() {
     const count = () => { clearTimeout(t); t = setTimeout(() => unreadTotal(uidKey).then(setChatUnread), 400) }
     count()
     const off = startInbox(uidKey)
-    const unsub = onChatEvent(e => { count(); if (e.type === 'message' && chatState.openConv !== e.message.conversation_id) toast('New message') })
+    const unsub = onChatEvent(e => {
+      count()
+      if (e.type === 'message') {
+        if (e.message?.conversation_id) markDelivered(e.message.conversation_id)   // v98: "Delivered" on the sender's screen
+        if (chatState.openConv !== e.message.conversation_id) toast('New message')
+      }
+    })
     return () => { clearTimeout(t); off(); unsub() }
   }, [uidKey, toast])
+  // v98: the buddy search is a module-level singleton, so its toast follows you across pages and tabs
+  useEffect(() => subscribeBlind(setBuddy), [])
   // v96: remember when this student was last here (private row, at most every 6 hours) so the daily cron only e-mails people who have really been away
   useEffect(() => {
     if (!uidKey) return
@@ -173,6 +183,9 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', vis)
   }, [uidKey])
   const openReviewer = id => { setProfileId(null); setTab('library'); setOpenId({ id, n: Date.now() }) }
+  // v98: jump straight to the "Find a buddy" pane from the match toast
+  const openBuddy = () => { setProfileId(null); setBlindJump(n => n + 1); setTab('chat'); clearBlindSearch() }
+  const retryBuddy = () => { setProfileId(null); setBlindJump(n => n + 1); setTab('chat'); clearBlindSearch(); startBlindSearch() }
   // v65: a shared reviewer link (/r/<id>) opens that reviewer once the student is signed in, set up, and the Library has loaded
   useEffect(() => {
     if (!uidKey || !profileLoaded || !profile.onboarded || libLoading) return
@@ -262,13 +275,42 @@ export default function App() {
         {pane('requests', <Requests session={session} admin={admin} items={items} toast={toast} onOpenLibrary={q => { setLibJump(typeof q === 'string' && q ? { q, n: Date.now() } : null); setTab('library') }} onChanged={reload} />)}
         {pane('classroom', <Classroom session={session} admin={admin} items={items} toast={toast} onOpenLibrary={q => { setLibJump(typeof q === 'string' && q ? { q, n: Date.now() } : null); setTab('library') }} onChanged={reload} />)}
         {(admin || astraSchool) && pane('mod', <Moderation me={user.id} admin={admin} school={astraSchool} toast={toast} onChanged={reload} onOpenProfile={setProfileId} />)}
-        {pane('chat', <Chat me={user.id} active={tab === 'chat'} items={items} toast={toast} startWith={chatTo} onOpenProfile={setProfileId} onOpenReviewer={openReviewer} />)}
+        {pane('chat', <Chat me={user.id} active={tab === 'chat'} items={items} toast={toast} startWith={chatTo} blindJump={blindJump} onOpenProfile={setProfileId} onOpenReviewer={openReviewer} />)}
         {pane('library', <Library jump={libJump} openId={openId} loading={libLoading} wantText={wantText} items={full} admin={admin} astraSchool={astraSchool} reload={reload} toast={toast} me={user.id} school={profile.school} program={profile.program} onOpenProfile={setProfileId} />)}
       </main>
       {profileId && <ErrorBoundary><Profile key={profileId} onOpenReviewer={openReviewer} onMessage={id => { setProfileId(null); setChatTo({ id, n: Date.now() }); setTab('chat') }} viewId={profileId} user={user} avatar={avatar} admin={admin} profile={profile} items={items} theme={theme} setTheme={setTheme} onSaved={r => setProfile(p => ({ ...p, ...r }))} onClose={() => setProfileId(null)} toast={toast} onOpenProfile={setProfileId} /></ErrorBoundary>}
       <SpeedDial tab={shownTab} onGo={dialGo} onGuide={openGuide} />
       {welcome && <Welcome start={welcomeStart} onClose={() => setWelcome(false)} onCreate={() => { setWelcome(false); setTab('requests') }} />}
       <TaskToast />
+      {/* v98: the "Find a buddy" search keeps going when you leave the Chat page; this is the notification that follows you */}
+      {buddy.status !== 'idle' && !(buddy.status === 'searching' && tab === 'chat') && (
+        <div className={`buddy-toast ${buddy.status}`} role="status" aria-live="polite">
+          {buddy.status === 'searching' ? (
+            <>
+              <i className="spin" aria-hidden="true" />
+              <div className="bt-body"><b>Finding a buddy…</b><small>Keep using AraLab — we’ll tell you when someone is found.</small></div>
+              <button type="button" className="bt-btn" onClick={cancelBlindSearch}>Cancel</button>
+            </>
+          ) : buddy.status === 'matched' && buddy.session ? (
+            <>
+              <span className="bt-ico" aria-hidden="true"><Icon name="ghost" size={20} /></span>
+              <div className="bt-body"><b>You matched with {buddy.session.peer_alias}!</b><small>Open the chat when you are ready to say hi.</small></div>
+              <button type="button" className="bt-btn pri" onClick={openBuddy}>Open chat</button>
+              <button type="button" className="bt-x" onClick={clearBlindSearch} aria-label="Dismiss"><Icon name="x" size={14} /></button>
+            </>
+          ) : (
+            <>
+              <span className="bt-ico warn" aria-hidden="true"><Icon name={buddy.status === 'error' ? 'alert' : 'ghost'} size={20} /></span>
+              <div className="bt-body">
+                <b>{buddy.status === 'error' ? 'Could not search' : 'No buddy found yet'}</b>
+                <small>{buddy.status === 'error' ? (buddy.error || 'Check your connection and try again.') : 'Try again — it works best when more students are online.'}</small>
+              </div>
+              <button type="button" className="bt-btn pri" onClick={retryBuddy}>Try again</button>
+              <button type="button" className="bt-x" onClick={clearBlindSearch} aria-label="Dismiss"><Icon name="x" size={14} /></button>
+            </>
+          )}
+        </div>
+      )}
       <InstallBanner />
       <div className={msg ? 'toast on' : 'toast'} role="status">{msg}</div>
     </div>

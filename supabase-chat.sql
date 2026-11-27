@@ -1,4 +1,4 @@
--- AraLab chat (v93, block + report added in v94, report notifications in v95, message requests + blind chat in v97): direct messages between two students. No rooms, no groups.
+-- AraLab chat (v93; block + report in v94; report notifications in v95; message requests + blind chat in v97; replies + reactions + open blind matching in v98): direct messages between two students. No rooms, no groups.
 -- Run this in the Supabase SQL Editor AFTER supabase-setup.sql. It is safe to re-run.
 -- Try it on your separate TEST Supabase project first, not the live one.
 --
@@ -8,9 +8,11 @@
 --   chat_open / chat_mark_read / chat_delete_message : the only ways the app changes a conversation
 --   Row Level Security so only the two people in a conversation can read or write it
 --   chat_blocks + chat_report / chat_resolve_report (v94): block a student, report a message, admins decide
---   Realtime on messages only (one insert = one event for the person who receives it)
+--   Realtime on messages and message_reactions (one insert = one event for the people in the conversation)
 --   v97: message requests (chat only opens straight away between students who follow each other; otherwise it is a request the other student accepts or declines)
 --        and blind chat (anonymous one-to-one matching; the other student's identity is never sent to the app until both choose to reveal)
+--   v98: replies (a quoted line is copied so it still reads right later) and one-emoji reactions, in direct and blind chats;
+--        blind matching no longer asks for a gender — anybody can be matched with anybody
 
 create table if not exists public.conversations (
   id uuid primary key default gen_random_uuid(),
@@ -525,3 +527,310 @@ grant execute on function public.blind_find(), public.blind_cancel(), public.bli
 revoke all on function public.blind_view(public.blind_sessions, uuid), public.blind_alias() from public, anon, authenticated;
 
 do $$ begin alter publication supabase_realtime add table public.messages; exception when others then null; end $$;
+
+-- =====================================================================
+-- ===== v98: replies, reactions, and open (anyone-with-anyone) blind chat
+-- =====================================================================
+-- (1) Replies: a message can quote an earlier one. The quoted line is copied (reply_preview) so it still reads right when the original
+--     is older than the loaded page. The before-insert trigger fills the copy from the real row, so nobody can fake a quote.
+-- (2) Reactions: one emoji per student per message (the quick row: 👍 ❤️ 😂 😮 😢 😡). Tapping the same emoji again removes it.
+-- (3) Blind chat has no identifier any more: every student can be matched with every other student. Old blind_prefs rows are left alone
+--     but nothing reads or writes them now. The anonymous chat also gets replies + reactions.
+
+alter table public.messages add column if not exists reply_to uuid references public.messages(id) on delete set null;
+alter table public.messages add column if not exists reply_preview text;
+alter table public.messages add column if not exists reply_sender uuid references public.profiles(user_id) on delete set null;
+
+-- v98: re-create the send trigger with the quote rules. (It also still enforces v97 message requests and the rate limit.)
+create or replace function public.chat_before_send() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare c public.conversations; r public.messages;
+begin
+  if (select count(*) from public.messages where sender_id = new.sender_id and created_at > now() - interval '1 minute') >= 30 then
+    raise exception 'You are sending messages too fast. Wait a moment.';
+  end if;
+  -- v98 replies: the quoted message must be in the same conversation; keep our own copy of its text and author
+  if new.reply_to is not null then
+    select * into r from public.messages where id = new.reply_to and conversation_id = new.conversation_id;
+    if not found then raise exception 'That message is not in this chat'; end if;
+    new.reply_preview := left(coalesce(nullif(btrim(r.body), ''), 'Message'), 140);
+    new.reply_sender := r.sender_id;
+  else
+    new.reply_preview := null;
+    new.reply_sender := null;
+  end if;
+  -- v97 message requests: a chat is open when the students follow each other or the other student accepted
+  select * into c from public.conversations where id = new.conversation_id;
+  if c.status <> 'accepted' then
+    if public.chat_is_mutual(new.sender_id, new.recipient_id) then
+      update public.conversations set status = 'accepted' where id = c.id;
+    elsif c.requester is distinct from new.sender_id then
+      update public.conversations set status = 'accepted' where id = c.id;     -- the student who got the request answers it: that accepts it
+    elsif c.status = 'declined' or exists (select 1 from public.messages where conversation_id = c.id and sender_id = new.sender_id) then
+      raise exception 'Your message request is waiting. You can send more once they accept.';
+    end if;
+  end if;
+  return new;
+end $$;
+
+create table if not exists public.message_reactions (
+  message_id uuid not null references public.messages(id) on delete cascade,
+  user_id uuid not null references public.profiles(user_id) on delete cascade,
+  emoji text not null check (emoji in ('👍','❤️','😂','😮','😢','😡')),
+  created_at timestamptz not null default now(),
+  primary key (message_id, user_id)
+);
+alter table public.message_reactions enable row level security;
+alter table public.message_reactions replica identity full;    -- DELETE events carry message_id + user_id
+
+drop policy if exists "mreact read" on public.message_reactions;
+drop policy if exists "mreact add" on public.message_reactions;
+drop policy if exists "mreact change" on public.message_reactions;
+drop policy if exists "mreact remove" on public.message_reactions;
+create policy "mreact read" on public.message_reactions for select to authenticated
+  using (exists (select 1 from public.messages m
+                  where m.id = message_id and (m.sender_id = auth.uid() or m.recipient_id = auth.uid())));
+create policy "mreact add" on public.message_reactions for insert to authenticated
+  with check (user_id = auth.uid() and exists (select 1 from public.messages m
+                where m.id = message_id and m.deleted_at is null and (m.sender_id = auth.uid() or m.recipient_id = auth.uid())));
+create policy "mreact change" on public.message_reactions for update to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+create policy "mreact remove" on public.message_reactions for delete to authenticated
+  using (user_id = auth.uid());
+
+do $$ begin alter publication supabase_realtime add table public.message_reactions; exception when others then null; end $$;
+
+-- ----- blind chat: open to everyone -------------------------------------------------
+alter table public.blind_messages add column if not exists reply_to uuid references public.blind_messages(id) on delete set null;
+alter table public.blind_messages add column if not exists reply_mine boolean;   -- was the quoted message written by the reply's author?
+alter table public.blind_messages add column if not exists reply_preview text;
+
+create table if not exists public.blind_reactions (
+  message_id uuid not null references public.blind_messages(id) on delete cascade,
+  user_id uuid not null references public.profiles(user_id) on delete cascade,
+  emoji text not null check (emoji in ('👍','❤️','😂','😮','😢','😡')),
+  created_at timestamptz not null default now(),
+  primary key (message_id, user_id)
+);
+alter table public.blind_reactions enable row level security;   -- no policies: only the functions below read or write it
+
+-- Find a peer. No identifier or preference is needed: anybody can be matched with anybody.
+-- Old blind_prefs rows are ignored. Safe to call every few seconds while waiting; returns my session or null.
+create or replace function public.blind_find() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); s public.blind_sessions; c public.blind_queue; aa text; bb text;
+begin
+  if me is null then raise exception 'Not signed in'; end if;
+  if public.is_banned() then raise exception 'Your account cannot use blind chat'; end if;
+  perform pg_advisory_xact_lock(hashtext('aralab_blind_find'));      -- one match at a time: nobody can be paired twice
+  update public.blind_sessions set ended_at = now() where ended_at is null and (user_a = me or user_b = me) and last_at < now() - interval '2 hours';
+  delete from public.blind_queue where pinged_at < now() - interval '1 minute';
+  select * into s from public.blind_sessions where ended_at is null and (user_a = me or user_b = me) limit 1;
+  if found then
+    delete from public.blind_queue where user_id = me;
+    return public.blind_view(s, me);
+  end if;
+  -- v98: no gender / "who to meet" filter. Any waiting student is a possible buddy. (10-minute cooldown so a small, new community
+  -- can still meet again soon; it only stops the exact same pair being rematched instantly.)
+  select q.* into c from public.blind_queue q
+   where q.user_id <> me
+     and q.pinged_at > now() - interval '12 seconds'
+     and not public.chat_is_blocked(me, q.user_id)
+     and not exists (select 1 from public.blind_sessions x
+                      where ((x.user_a = me and x.user_b = q.user_id) or (x.user_a = q.user_id and x.user_b = me)) and x.created_at > now() - interval '10 minutes')
+     and not exists (select 1 from public.blind_sessions y where y.ended_at is null and (y.user_a = q.user_id or y.user_b = q.user_id))
+   order by q.queued_at
+   limit 1;
+  if found then
+    aa := public.blind_alias(); bb := public.blind_alias();
+    while bb = aa loop bb := public.blind_alias(); end loop;
+    insert into public.blind_sessions (user_a, user_b, alias_a, alias_b, identity_a, identity_b)
+    values (me, c.user_id, aa, bb, 'any', 'any') returning * into s;
+    delete from public.blind_queue where user_id in (me, c.user_id);
+    return public.blind_view(s, me);
+  end if;
+  insert into public.blind_queue (user_id, identity, looking) values (me, 'any', 'any')
+  on conflict (user_id) do update set pinged_at = now();
+  return null;
+end $$;
+
+-- the anonymous message list: no ids of people, just "mine" and the reply snapshot from the viewer's point of view
+drop function if exists public.blind_messages_get(uuid, timestamptz);
+create or replace function public.blind_messages_get(_session uuid, _after timestamptz default null)
+returns table (id uuid, mine boolean, body text, created_at timestamptz, reply_to uuid, reply_mine boolean, reply_preview text)
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid();
+begin
+  if not exists (select 1 from public.blind_sessions s where s.id = _session and (s.user_a = me or s.user_b = me)) then raise exception 'This is not your chat'; end if;
+  return query
+    select m.id, m.sender_id = me, m.body, m.created_at, m.reply_to,
+           case when m.reply_to is null then null
+                when m.sender_id = me then m.reply_mine
+                else not m.reply_mine end,
+           m.reply_preview
+      from public.blind_messages m
+     where m.session_id = _session and (_after is null or m.created_at > _after)
+     order by m.created_at limit 200;
+end $$;
+
+drop function if exists public.blind_send(uuid, text);
+create or replace function public.blind_send(_session uuid, _body text, _reply uuid default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); s public.blind_sessions; peer uuid; t text := btrim(coalesce(_body, ''));
+        m public.blind_messages; r public.blind_messages; rm boolean; rp text;
+begin
+  if me is null then raise exception 'Not signed in'; end if;
+  if public.is_banned() then raise exception 'Your account cannot send messages'; end if;
+  select * into s from public.blind_sessions x where x.id = _session and (x.user_a = me or x.user_b = me);
+  if not found then raise exception 'This is not your chat'; end if;
+  if s.ended_at is not null then raise exception 'This chat has ended'; end if;
+  peer := case when s.user_a = me then s.user_b else s.user_a end;
+  if public.chat_is_blocked(me, peer) then raise exception 'This chat has ended'; end if;
+  if t = '' then raise exception 'Write something first'; end if;
+  if char_length(t) > 1000 then raise exception 'That message is too long'; end if;
+  if (select count(*) from public.blind_messages x where x.sender_id = me and x.created_at > now() - interval '1 minute') >= 20 then
+    raise exception 'You are sending messages too fast. Wait a moment.';
+  end if;
+  if _reply is not null then
+    select * into r from public.blind_messages where id = _reply and session_id = _session;
+    if not found then raise exception 'That message is not in this chat'; end if;
+    rm := r.sender_id = me;
+    rp := left(coalesce(nullif(btrim(r.body), ''), 'Message'), 140);
+  end if;
+  insert into public.blind_messages (session_id, sender_id, body, reply_to, reply_mine, reply_preview)
+  values (_session, me, t, _reply, rm, rp) returning * into m;
+  update public.blind_sessions set last_at = m.created_at where id = _session;
+  return jsonb_build_object('id', m.id, 'mine', true, 'body', m.body, 'created_at', m.created_at,
+                            'reply_to', m.reply_to, 'reply_mine', m.reply_mine, 'reply_preview', m.reply_preview);
+end $$;
+
+-- reactions in the anonymous chat: same toggle + one-per-student rule, but the app only learns "mine: true/false"
+create or replace function public.blind_react(_message uuid, _emoji text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); m public.blind_messages; s public.blind_sessions; cur text;
+begin
+  if me is null then raise exception 'Not signed in'; end if;
+  if _emoji not in ('👍','❤️','😂','😮','😢','😡') then raise exception 'Unknown reaction'; end if;
+  select * into m from public.blind_messages where id = _message;
+  if not found then raise exception 'That message does not exist'; end if;
+  select * into s from public.blind_sessions x where x.id = m.session_id and (x.user_a = me or x.user_b = me);
+  if not found then raise exception 'This is not your chat'; end if;
+  if s.ended_at is not null then raise exception 'This chat has ended'; end if;
+  select emoji into cur from public.blind_reactions where message_id = _message and user_id = me;
+  if cur is not distinct from _emoji then
+    delete from public.blind_reactions where message_id = _message and user_id = me;
+  else
+    insert into public.blind_reactions (message_id, user_id, emoji) values (_message, me, _emoji)
+    on conflict (message_id, user_id) do update set emoji = excluded.emoji, created_at = now();
+  end if;
+end $$;
+
+create or replace function public.blind_reactions_get(_session uuid)
+returns table (message_id uuid, emoji text, mine boolean)
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid();
+begin
+  if not exists (select 1 from public.blind_sessions s where s.id = _session and (s.user_a = me or s.user_b = me)) then raise exception 'This is not your chat'; end if;
+  return query
+    select r.message_id, r.emoji, r.user_id = me
+      from public.blind_reactions r join public.blind_messages m on m.id = r.message_id
+     where m.session_id = _session
+     order by r.created_at;
+end $$;
+
+revoke all on function public.blind_messages_get(uuid, timestamptz), public.blind_send(uuid, text, uuid),
+  public.blind_react(uuid, text), public.blind_reactions_get(uuid) from public, anon;
+grant execute on function public.blind_messages_get(uuid, timestamptz), public.blind_send(uuid, text, uuid),
+  public.blind_react(uuid, text), public.blind_reactions_get(uuid) to authenticated;
+
+-- =====================================================================
+-- ===== v98: "Delivered" comes before "Seen" ==========================
+-- =====================================================================
+-- A message is "Seen" when the other student opens the chat (read_at). It is "Delivered" when their app has received it but they have
+-- not opened the chat yet. The app marks everything delivered on start, and each new message when it arrives.
+alter table public.messages add column if not exists delivered_at timestamptz;
+
+create or replace function public.chat_mark_read(_conv uuid) returns void
+language sql security definer set search_path = public as $$
+  update public.messages
+     set delivered_at = coalesce(delivered_at, now()), read_at = now()
+   where conversation_id = _conv and recipient_id = auth.uid() and read_at is null;
+$$;
+
+create or replace function public.chat_mark_delivered(_conv uuid) returns void
+language sql security definer set search_path = public as $$
+  update public.messages set delivered_at = now()
+   where conversation_id = _conv and recipient_id = auth.uid() and delivered_at is null;
+$$;
+
+create or replace function public.chat_mark_delivered_all() returns void
+language sql security definer set search_path = public as $$
+  update public.messages set delivered_at = now()
+   where recipient_id = auth.uid() and delivered_at is null;
+$$;
+
+revoke all on function public.chat_mark_delivered(uuid), public.chat_mark_delivered_all() from public, anon;
+grant execute on function public.chat_mark_delivered(uuid), public.chat_mark_delivered_all() to authenticated;
+
+-- =====================================================================
+-- ===== v98: delete a chat from your inbox ============================
+-- =====================================================================
+-- Like Messenger: "Delete chat" hides the conversation for YOU only. The other student still has it. A new message (either side)
+-- brings it back for both. Nothing is permanently erased, so reports and moderation still work.
+alter table public.conversations add column if not exists hidden_a_at timestamptz;
+alter table public.conversations add column if not exists hidden_b_at timestamptz;
+
+create or replace function public.chat_after_send() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.conversations
+     set last_at = new.created_at,
+         last_sender = new.sender_id,
+         last_text = case when btrim(new.body) <> '' then left(new.body, 80) else 'Shared a reviewer' end,
+         hidden_a_at = null, hidden_b_at = null          -- v98: a new message brings a deleted chat back
+   where id = new.conversation_id;
+  return new;
+end $$;
+
+create or replace function public.chat_open(_other uuid) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); a uuid; b uuid; cid uuid;
+begin
+  if me is null then raise exception 'Not signed in'; end if;
+  if _other is null or _other = me then raise exception 'Pick another student'; end if;
+  if public.is_banned() then raise exception 'Your account cannot send messages'; end if;
+  if public.chat_is_blocked(me, _other) then raise exception 'You cannot message this student.'; end if;
+  if not exists (select 1 from public.profiles where user_id = _other) then raise exception 'That student does not exist'; end if;
+  if me < _other then a := me; b := _other; else a := _other; b := me; end if;
+  select id into cid from public.conversations where user_a = a and user_b = b;
+  if cid is null then
+    -- v97: students who follow each other chat straight away; anyone else starts a message request
+    insert into public.conversations (user_a, user_b, status, requester)
+    values (a, b, case when public.chat_is_mutual(me, _other) then 'accepted' else 'request' end, me)
+    on conflict (user_a, user_b) do nothing;
+    select id into cid from public.conversations where user_a = a and user_b = b;
+  end if;
+  -- v98: opening a chat you deleted brings it back to your inbox
+  update public.conversations
+     set hidden_a_at = case when user_a = me then null else hidden_a_at end,
+         hidden_b_at = case when user_b = me then null else hidden_b_at end
+   where id = cid;
+  return cid;
+end $$;
+
+create or replace function public.chat_delete_conversation(_conv uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); c public.conversations;
+begin
+  if me is null then raise exception 'Not signed in'; end if;
+  select * into c from public.conversations where id = _conv and (user_a = me or user_b = me);
+  if not found then return; end if;
+  if c.user_a = me then
+    update public.conversations set hidden_a_at = now() where id = _conv;
+  else
+    update public.conversations set hidden_b_at = now() where id = _conv;
+  end if;
+end $$;
+
+revoke all on function public.chat_delete_conversation(uuid) from public, anon;
+grant execute on function public.chat_delete_conversation(uuid) to authenticated;

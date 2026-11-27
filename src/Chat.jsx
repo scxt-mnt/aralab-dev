@@ -8,8 +8,8 @@ import { RowsSkeleton } from './Skeleton'
 import { Sheet, ReportSheet } from './ChatParts'
 import { useIsOnline, useLastSeen } from './presence'
 import { lastSeenText } from './lastSeen'
-import { chatState, onChatEvent, listConversations, loadMessages, openChat, sendMessage, markRead, deleteMessage, watchConversation, getPerson, searchPeople, followedPeople, blockedIds, blockUser, unblockUser, reportMessage, getConversation, acceptRequest, declineRequest, reactMessage } from './chatApi'
-import { MAX_LEN, REACTIONS, badgeText, canSend, clean, dropReaction, groupByDay, isIncomingRequest, mergeMany, mergeMessage, mergeReaction, previewText, reactionsFor, replyPreview, seenId, splitConversations, timeLabel, waitingForAccept } from './chatLogic'
+import { chatState, onChatEvent, listConversations, loadMessages, openChat, sendMessage, markRead, deleteMessage, watchConversation, getPerson, searchPeople, followedPeople, blockedIds, blockUser, unblockUser, reportMessage, getConversation, acceptRequest, declineRequest, reactMessage, typingChannel, deleteConversation } from './chatApi'
+import { MAX_LEN, REACTIONS, badgeText, canSend, clean, deliveredId, dropReaction, groupByDay, isIncomingRequest, mergeMany, mergeMessage, mergeReaction, previewText, reactionsFor, replyPreview, seenId, splitConversations, timeLabel, waitingForAccept } from './chatLogic'
 import BlindChat from './BlindChat'
 
 const coarse = () => { try { return window.matchMedia('(pointer: coarse)').matches } catch { return false } }
@@ -110,19 +110,19 @@ function ReviewerCard({ rv, onOpen }) {
   )
 }
 
-function Bubble({ m, mine, rv, seen, open, acts, chips, otherName, onToggle, onHold, onReact, onReply, onCopy, onDelete, onReport, onJump, onOpenReviewer }) {
+function Bubble({ m, mine, rv, seen, delivered, open, acts, chips, otherName, onToggle, onHold, onReact, onReply, onCopy, onDelete, onReport, onJump, onOpenReviewer }) {
   const hold = useRef(null), held = useRef(false)
   useEffect(() => () => clearTimeout(hold.current), [])
-  const startHold = () => { held.current = false; clearTimeout(hold.current); hold.current = setTimeout(() => { held.current = true; onHold() }, 420) }
+  const startHold = () => { held.current = false; clearTimeout(hold.current); hold.current = setTimeout(() => { held.current = true; try { navigator.vibrate?.(10) } catch { /* phones only */ } onHold() }, 380) }
   const endHold = () => clearTimeout(hold.current)
   if (m.deleted_at) return <div className={`ch-b ${mine ? 'mine' : 'theirs'} gone`} id={`msg-${m.id}`}><span className="ch-bub">Message deleted</span></div>
   const time = new Date(m.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   return (
-    <div className={`ch-b ${mine ? 'mine' : 'theirs'}`} id={`msg-${m.id}`}>
+    <div className={`ch-b ${mine ? 'mine' : 'theirs'}${acts ? ' picked' : ''}`} id={`msg-${m.id}`}>
       {acts && (
         <div className="ch-acts" role="group" aria-label="Message actions">
           <div className="ch-acts-bar">
-            {REACTIONS.map(e => <button key={e} type="button" className={chips.some(c => c.emoji === e && c.mine) ? 'on' : ''} onClick={() => onReact(e)} aria-label={`React with ${e}`}>{e}</button>)}
+            {REACTIONS.map(e => <button key={e} type="button" className={chips.some(c => c.emoji === e && c.mine) ? 'on' : ''} aria-pressed={chips.some(c => c.emoji === e && c.mine)} onClick={() => onReact(e)} aria-label={`React with ${e}`}>{e}</button>)}
           </div>
           <div className="ch-acts-row">
             <button type="button" onClick={onReply}><Icon name="reply" size={15} /> Reply</button>
@@ -149,10 +149,10 @@ function Bubble({ m, mine, rv, seen, open, acts, chips, otherName, onToggle, onH
       </div>
       {chips.length > 0 && (
         <div className="ch-chips">
-          {chips.map(c => <button key={c.emoji} type="button" className={c.mine ? 'on' : ''} onClick={() => onReact(c.emoji)} aria-label={`${c.emoji}${c.count > 1 ? `, ${c.count}` : ''}`}>{c.emoji}{c.count > 1 && <b>{c.count}</b>}</button>)}
+          {chips.map(c => <button key={c.emoji} type="button" className={c.mine ? 'on' : ''} aria-pressed={c.mine} onClick={() => onReact(c.emoji)} aria-label={`${c.emoji}${c.count > 1 ? `, ${c.count}` : ''}`}>{c.emoji}{c.count > 1 && <b>{c.count}</b>}</button>)}
         </div>
       )}
-      {(open || seen) && <small className="ch-meta">{open ? time : ''}{open && seen ? ' · ' : ''}{seen ? 'Seen' : ''}</small>}
+      {(open || seen || delivered) && <small className="ch-meta">{open ? time : ''}{open && (seen || delivered) ? ' · ' : ''}{seen ? 'Seen' : delivered ? 'Delivered' : ''}</small>}
       {open && mine && <button type="button" className="ch-del" onClick={onDelete}><Icon name="trash" size={14} /> Delete</button>}
       {open && !mine && <button type="button" className="ch-del" onClick={onReport}><Icon name="flag" size={14} /> Report</button>}
     </div>
@@ -163,12 +163,25 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
   const [msgs, setMsgs] = useState(null), [more, setMore] = useState(false), [text, setText] = useState(''), [busy, setBusy] = useState(false), [pick, setPick] = useState(false), [sel, setSel] = useState(null)
   const [blocked, setBlocked] = useState(false), [menu, setMenu] = useState(false), [report, setReport] = useState(null)
   const [reacts, setReacts] = useState([]), [acts, setActs] = useState(null), [replyTo, setReplyTo] = useState(null)   // v98
+  const [typing, setTyping] = useState(0)   // v98: last "typing…" signal from the other student (0 = not typing)
   const [meta, setMeta] = useState({ status: info?.status || 'accepted', requester: info?.requester || null })   // v97: message request state
   const refreshMeta = useCallback(() => { getConversation(conv).then(i => { if (i) setMeta({ status: i.status || 'accepted', requester: i.requester || null }) }).catch(() => {}) }, [conv])
   useEffect(() => { refreshMeta() }, [refreshMeta])
-  const end = useRef(null), box = useRef(null), ta = useRef(null), readT = useRef(null)
+  const end = useRef(null), box = useRef(null), ta = useRef(null), readT = useRef(null), typingRef = useRef(null), typingT = useRef(null)
   const online = useIsOnline(other.user_id), lastSeen = useLastSeen(other.user_id)
   const first = (other.display_name || 'them').split(' ')[0]
+  const peerTyping = typing > 0 && Date.now() - typing < 3500
+
+  // v98: Messenger-style "typing…" over a Realtime broadcast (nothing is saved); the dots clear 3.5 s after the last signal
+  useEffect(() => {
+    const c = typingChannel('chat-typing-' + conv, me, () => {
+      setTyping(Date.now())
+      clearTimeout(typingT.current)
+      typingT.current = setTimeout(() => setTyping(0), 3500)
+    })
+    typingRef.current = c
+    return () => { clearTimeout(typingT.current); typingRef.current = null; c.stop(); setTyping(0) }
+  }, [conv, me])
   useEffect(() => { let live = true; blockedIds(me).then(b => live && setBlocked(b.has(other.user_id))).catch(() => {}); return () => { live = false } }, [me, other.user_id])
 
   const markSoon = useCallback(() => { clearTimeout(readT.current); readT.current = setTimeout(() => { markRead(conv).catch(() => {}) }, 350) }, [conv])
@@ -227,7 +240,6 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
     if (m.deleted_at) return
     const mine = reactionsFor(reacts, m.id, me).find(c => c.mine)?.emoji
     const next = mine === emoji ? null : emoji
-    const before = recs => recs
     setReacts(l => (next ? mergeReaction(l, { message_id: m.id, user_id: me, emoji: next }) : dropReaction(l, m.id, me)))
     try { await reactMessage({ messageId: m.id, me, emoji, current: mine }) }
     catch (e) {
@@ -251,6 +263,7 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
 
   const groups = useMemo(() => groupByDay(msgs || []), [msgs])
   const seen = useMemo(() => seenId(msgs || [], me), [msgs, me])
+  const delivered = useMemo(() => deliveredId(msgs || [], me), [msgs, me])
 
   const toggleBlock = async () => {
     setMenu(false)
@@ -283,6 +296,12 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
     if (!window.confirm(`Block ${other.display_name || 'this student'}? They will not be able to message you.`)) return
     try { await blockUser(me, other.user_id); await declineRequest(conv).catch(() => {}); setBlocked(true); onSent(); toast(`${first} blocked.`) } catch (e) { toast(e.message) }
   }
+  // v98: Messenger-style "Delete chat" (hides it for me only; a new message brings it back)
+  const removeChat = async () => {
+    setMenu(false)
+    if (!window.confirm(`Delete your chat with ${other.display_name || 'this student'}? It disappears from your inbox. A new message will bring it back.`)) return
+    try { await deleteConversation(conv); toast('Chat deleted.'); onSent(); onBack() } catch (e) { toast(e.message) }
+  }
 
   return (
     <section className="ch-thread" aria-label={`Conversation with ${other.display_name}`}>
@@ -290,7 +309,7 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
         <button type="button" className="ch-back" onClick={onBack} aria-label="Back to messages"><Icon name="back" size={20} /></button>
         <button type="button" className="ch-who" onClick={() => onOpenProfile(other.user_id)}>
           <Avatar person={other} size={42} />
-          <span><b>{other.display_name || 'Student'}</b><small>{online ? 'Active now' : (lastSeenText(lastSeen) || other.school || 'AraLab student')}</small></span>
+          <span><b>{other.display_name || 'Student'}</b><small>{peerTyping ? <span className="ch-typing-lbl">typing<i /><i /><i /></span> : online ? 'Active now' : (lastSeenText(lastSeen) || other.school || 'AraLab student')}</small></span>
         </button>
         <button type="button" className="ch-back" onClick={() => setMenu(true)} aria-label="Conversation options" aria-haspopup="dialog"><Icon name="more" size={20} /></button>
       </header>
@@ -302,7 +321,7 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
           <div key={g.label + g.items[0].id}>
             <div className="ch-day"><span>{g.label}</span></div>
             {g.items.map(m => (
-              <Bubble key={m.id} m={m} mine={m.sender_id === me} rv={(items || []).find(i => i.id === m.reviewer_id)} seen={seen === m.id}
+              <Bubble key={m.id} m={m} mine={m.sender_id === me} rv={(items || []).find(i => i.id === m.reviewer_id)} seen={seen === m.id} delivered={delivered === m.id}
                 open={sel === m.id} acts={acts === m.id} chips={reactionsFor(reacts, m.id, me)} otherName={first}
                 onToggle={() => { setActs(null); setSel(s => (s === m.id ? null : m.id)) }}
                 onHold={() => { setSel(m.id); setActs(m.id) }}
@@ -311,6 +330,7 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
             ))}
           </div>
         ))}
+        {peerTyping && <div className="ch-typing" aria-label={`${first} is typing`}><i /><i /><i /></div>}
         <div ref={end} />
       </div>
       {blocked
@@ -332,7 +352,7 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
         <footer className="ch-compose">
         <button type="button" className="ch-ic" onClick={() => setPick(true)} aria-label="Share a reviewer"><Icon name="clip" size={20} /></button>
         <textarea ref={ta} rows={1} value={text} maxLength={MAX_LEN} placeholder={replyTo ? `Reply to ${replyTo.sender_id === me ? 'yourself' : first}…` : 'Message…'} aria-label="Message"
-          onChange={e => setText(e.target.value)}
+          onChange={e => { setText(e.target.value); if (e.target.value.trim()) typingRef.current?.send() }}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !coarse()) { e.preventDefault(); send() } }} />
         <button type="button" className="ch-send" onClick={() => send()} disabled={busy || !canSend(text)} aria-label="Send"><Icon name="send" size={20} /></button>
         </footer>
@@ -343,6 +363,7 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
         <Sheet title={other.display_name || 'Options'} onClose={() => setMenu(false)}>
           <div className="ch-sh-list">
             <button type="button" className="ch-row" onClick={() => { setMenu(false); onOpenProfile(other.user_id) }}><Icon name="user" size={20} /><span className="ch-rt"><b>View profile</b></span></button>
+            <button type="button" className="ch-row" onClick={removeChat}><Icon name="trash" size={20} /><span className="ch-rt"><b>Delete chat</b><small>Only for you. A new message brings it back.</small></span></button>
             <button type="button" className="ch-row" onClick={toggleBlock}><Icon name="alert" size={20} /><span className="ch-rt"><b>{blocked ? 'Unblock' : 'Block'} {first}</b><small>{blocked ? 'They can message you again.' : 'They will not be able to message you.'}</small></span></button>
           </div>
         </Sheet>
@@ -352,10 +373,31 @@ function Thread({ me, conv, other, info, items, toast, onBack, onOpenProfile, on
   )
 }
 
-export default function Chat({ me, active, items, toast, startWith, onOpenProfile, onOpenReviewer }) {
+function ConvRow({ c, me, on, onOpen, onMenu }) {
+  const hold = useRef(null), held = useRef(false)
+  useEffect(() => () => clearTimeout(hold.current), [])
+  const start = () => { held.current = false; clearTimeout(hold.current); hold.current = setTimeout(() => { held.current = true; try { navigator.vibrate?.(10) } catch { /* phones only */ } onMenu() }, 420) }
+  const end = () => clearTimeout(hold.current)
+  return (
+    <button type="button" className={`ch-row${on ? ' on' : ''}${c.unread ? ' unread' : ''}`}
+      onPointerDown={e => { if (e.pointerType === 'mouse' && e.button !== 0) return; start() }}
+      onPointerUp={end} onPointerLeave={end} onPointerCancel={end}
+      onContextMenu={e => { e.preventDefault(); onMenu() }}
+      onClick={() => { if (held.current) { held.current = false; return } onOpen() }}>
+      <Avatar person={c.other} size={48} />
+      <span className="ch-rt"><b>{c.other.display_name || 'Student'}</b><small>{previewText(c, me)}</small></span>
+      <span className="ch-rm"><time>{timeLabel(c.last_at)}</time>{c.unread > 0 && <i className="ch-badge" aria-label={`${c.unread} unread`}>{badgeText(c.unread)}</i>}</span>
+    </button>
+  )
+}
+
+export default function Chat({ me, active, items, toast, startWith, blindJump, onOpenProfile, onOpenReviewer }) {
   const [convs, setConvs] = useState(null), [err, setErr] = useState(''), [view, setView] = useState(null)
   const [filter, setFilter] = useState(''), [only, setOnly] = useState('all'), [picking, setPicking] = useState(false), [mode, setMode] = useState('chats')   // chats | requests | blind
+  const [rowMenu, setRowMenu] = useState(null)   // v98: long-press / right-click / "Delete chat" on an inbox row
   const timer = useRef(null)
+  // v98: the match toast's "Open chat" button lands directly on the Find a buddy pane
+  useEffect(() => { if (blindJump) { setMode('blind'); setView(null) } }, [blindJump])
 
   const load = useCallback(async () => {
     try { setConvs(await listConversations(me)); setErr('') } catch (e) { setErr(e.message); setConvs(c => c || []) }
@@ -390,12 +432,19 @@ export default function Chat({ me, active, items, toast, startWith, onOpenProfil
   }, [split, only, filter])
   const unreadN = split.main.filter(c => c.unread > 0).length
   const reqN = split.requests.length
+  const removeChat = async c => {
+    setRowMenu(null)
+    if (!window.confirm(`Delete your chat with ${c.other.display_name || 'this student'}? It disappears from your inbox. A new message will bring it back.`)) return
+    try {
+      await deleteConversation(c.id)
+      setConvs(l => (l || []).filter(x => x.id !== c.id))
+      if (view?.id === c.id) setView(null)
+      toast('Chat deleted.')
+    } catch (e) { toast(e.message) }
+  }
+  const openRow = c => setView({ id: c.id, other: c.other, status: c.status || 'accepted', requester: c.requester || null })
   const row = c => (
-    <button key={c.id} type="button" className={`ch-row${view?.id === c.id ? ' on' : ''}${c.unread ? ' unread' : ''}`} onClick={() => setView({ id: c.id, other: c.other, status: c.status || 'accepted', requester: c.requester || null })}>
-      <Avatar person={c.other} size={48} />
-      <span className="ch-rt"><b>{c.other.display_name || 'Student'}</b><small>{previewText(c, me)}</small></span>
-      <span className="ch-rm"><time>{timeLabel(c.last_at)}</time>{c.unread > 0 && <i className="ch-badge" aria-label={`${c.unread} unread`}>{badgeText(c.unread)}</i>}</span>
-    </button>
+    <ConvRow key={c.id} c={c} me={me} on={view?.id === c.id} onOpen={() => openRow(c)} onMenu={() => setRowMenu(c)} />
   )
   const head = (
     <>
@@ -456,6 +505,14 @@ export default function Chat({ me, active, items, toast, startWith, onOpenProfil
           {mode === 'requests' && split.requests.map(row)}
         </div>
         {picking && <NewChat me={me} onPick={openWith} onClose={() => setPicking(false)} />}
+        {rowMenu && (
+          <Sheet title={rowMenu.other.display_name || 'Chat'} onClose={() => setRowMenu(null)}>
+            <div className="ch-sh-list">
+              <button type="button" className="ch-row" onClick={() => { const c = rowMenu; setRowMenu(null); openRow(c) }}><Icon name="message" size={20} /><span className="ch-rt"><b>Open chat</b></span></button>
+              <button type="button" className="ch-row" onClick={() => removeChat(rowMenu)}><Icon name="trash" size={20} /><span className="ch-rt"><b>Delete chat</b><small>Only for you. A new message brings it back.</small></span></button>
+            </div>
+          </Sheet>
+        )}
       </section>
       {active && view
         ? <Thread key={view.id} me={me} conv={view.id} other={view.other} info={view} items={items} toast={toast} onBack={() => setView(null)} onOpenProfile={onOpenProfile} onOpenReviewer={onOpenReviewer} onSent={later} />
